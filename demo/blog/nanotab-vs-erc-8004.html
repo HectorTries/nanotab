@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-0THZ48CWKF"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag("js", new Date());
+gtag("config", "G-0THZ48CWKF");
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NanoTab vs ERC-8004: Which Should You Use for AI Agent Payments? (2026)</title>
+<meta name="description" content="NanoTab vs ERC-8004 compared for 2026: per-call USDC payments vs Ethereum's trustless-agent identity standard. Different layers, natural stack — fees, registries, setup, and who each is for.">
+<style>
+:root{--bg:#0a0d14;--fg:#f2f5f9;--mut:#9aa7b8;--acc:#5df2b8;--line:#1c2330;--card:#111623}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,-apple-system,sans-serif;line-height:1.7}
+.wrap{max-width:820px;margin:0 auto;padding:24px 20px 80px}
+nav{display:flex;justify-content:space-between;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}
+nav a{color:var(--mut);text-decoration:none;font-size:14px;margin-left:20px}nav a:hover{color:var(--fg)}
+.brand{font-weight:800;font-size:18px;color:var(--fg);text-decoration:none}
+h1{font-size:32px;margin:40px 0 8px;line-height:1.2}
+h2{font-size:23px;margin:44px 0 8px}
+.date{color:var(--mut);font-size:14px;margin-bottom:8px}
+p,li{color:#cfd8e3;font-size:15.5px}
+code{background:#1a2230;padding:2px 7px;border-radius:6px;font-size:14px;color:var(--acc)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;overflow-x:auto;font-size:14px}
+pre code{background:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:28px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 10px;text-align:left;color:#cfd8e3}
+th{background:var(--card);color:var(--fg)}
+.verdict{background:var(--card);border:1px solid rgba(93,242,184,.3);border-radius:12px;padding:20px 22px;margin:32px 0}
+.verdict p{margin:6px 0}
+.cta{text-align:center;margin:48px 0 16px}
+.cta a{display:inline-block;background:var(--acc);color:#0a0d14;font-weight:800;text-decoration:none;padding:14px 32px;border-radius:10px;font-size:16px}
+.cta a:hover{opacity:.9}
+a{color:var(--acc)}
+footer{margin-top:60px;padding-top:20px;border-top:1px solid var(--line);color:var(--mut);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+footer a{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="Primary">
+<a class="brand" href="/">NanoTab</a>
+<div><a href="/blog/">Blog</a><a href="/#generate">Generator</a><a href="/agents.html">Agents</a><a href="https://github.com/HectorTries/nanotab">GitHub</a></div>
+</nav>
+
+<h1>NanoTab vs ERC-8004: Which Should You Use for AI Agent Payments?</h1>
+<div class="date">4 December 2026 · 6 min read</div>
+
+<p><strong>Should you use NanoTab or ERC-8004 for AI agent payments?</strong> Trick question — they're different layers. If you want agents paying per API call today in USDC, use NanoTab. If you want agents with verifiable on-chain identity and reputation, use ERC-8004. Most serious agent services will end up using both.</p>
+
+<p>ERC-8004 ("Trustless Agents") is Ethereum's open standard for agent identity: three on-chain registries — Identity, Reputation, and Validation — so any agent can prove who it is, what others thought of its work, and whether its outputs check out. It moves no money itself. NanoTab is a per-call USDC paywall on Base built on the x402 protocol: wrap any HTTP endpoint, agents pay per call, you keep 99.9%. One is the passport office; the other is the tollbooth. Here's the honest breakdown.</p>
+
+<h2>At a glance</h2>
+<table>
+<tr><th></th><th>NanoTab</th><th>ERC-8004</th></tr>
+<tr><td><strong>What it is</strong></td><td>Per-call USDC paywall (x402 product layer)</td><td>Ethereum standard for agent identity &amp; trust</td></tr>
+<tr><td><strong>Moves money?</strong></td><td>Yes — USDC on Base per HTTP call</td><td>No — registries only, no payments</td></tr>
+<tr><td><strong>Fee</strong></td><td>0.1% self-hosted · 2% via managed gateway</td><td>Gas for registry writes; no protocol fee</td></tr>
+<tr><td><strong>Model</strong></td><td>Open-source product (MIT), live on Base mainnet</td><td>Open EIP-standard, chain-agnostic (Ethereum L1/L2s)</td></tr>
+<tr><td><strong>Trust story</strong></td><td>Opt-in SafeSpend risk scoring (advisory)</td><td>On-chain identity + reputation + validation proofs</td></tr>
+<tr><td><strong>Setup time</strong></td><td>Minutes (one prompt / one config)</td><td>Hours (register agent, wire reputation hooks)</td></tr>
+<tr><td><strong>MCP-native?</strong></td><td>Yes — MCP server included</td><td>Composable — identity resolvable from any framework</td></tr>
+<tr><td><strong>Best for</strong></td><td>Charging agents per API call</td><td>Proving which agent did what, and how well</td></tr>
+<tr><td><strong>Maturity</strong></td><td>Early (live on Base mainnet, 2026)</td><td>Early (standard-track EIP, ecosystem tooling growing)</td></tr>
+</table>
+
+<h2>Different jobs: money vs identity</h2>
+<p>The core confusion to clear up: ERC-8004 doesn't process a single payment. Its three registries answer three questions — <em>who is this agent?</em> (Identity Registry, an NFT per agent), <em>did it do good work before?</em> (Reputation Registry, on-chain feedback), and <em>can its output be verified?</em> (Validation Registry, staking-backed attestations). That's infrastructure for trust, not commerce.</p>
+<p>NanoTab answers a different question: <em>how does this endpoint get paid?</em> An agent with a wallet pays USDC on Base per call under the x402 <code>402 Payment Required</code> flow, and the seller receives funds in seconds with no account, no signup, no KYB. NanoTab doesn't care who the agent is — just that it paid.</p>
+<p>The moment you put them together, each covers the other's blind spot: ERC-8004 tells you the buyer is a reputable agent with a history; NanoTab collects the $0.05.</p>
+
+<h2>Fees: barely comparable, both cheap</h2>
+<p>NanoTab self-hosted takes 0.1% — on a $0.05 call that's effectively rounding dust. The managed gateway is 2% with zero infra to run. ERC-8004 has no protocol fee at all; you pay gas to register your agent and post reputation feedback, which on an L2 is cents, amortised across the agent's lifetime rather than per transaction.</p>
+<p>Neither will be the reason your unit economics break. Pick (or combine) on function, not cost.</p>
+
+<h2>Trust: ERC-8004 is the real answer</h2>
+<p>Honesty requires saying this plainly: NanoTab's trust story is thin. SafeSpend scores transactions and logs advisories, but wallet-to-wallet USDC says nothing about who you're dealing with. For a $0.05 weather-API call, that's fine. For a $500 agentic task delegation, it isn't.</p>
+<p>ERC-8004 is purpose-built for exactly that gap. A buyer agent can check a seller agent's on-chain reputation before paying, require validation attestations for high-value outputs, and leave feedback that future buyers can read — all without a centralised platform in the middle. If "who did we pay and why" matters to you, this is the layer that answers it in a decentralised way.</p>
+
+<h2>Setup complexity: both are builder-friendly</h2>
+<p>NanoTab's pitch is one prompt: point it at your HTTP endpoint and it generates the x402 paywall middleware. Live the same afternoon. ERC-8004 takes a little more thought — mint an identity for your agent, decide what reputation signals to emit and consume, optionally wire validation — but it's a standard, not a platform, so there's no account creation, no vendor, no procurement. A competent builder does both in a day.</p>
+
+<h2>Chains and standards fit</h2>
+<p>NanoTab is USDC-on-Base only, a deliberate constraint for sub-second settlement with zero seller gas. ERC-8004 is chain-agnostic by design — registries can live on Ethereum L1 or any L2, and agents resolve identity wherever they operate. An agent registered via ERC-8004 on mainnet can pay a NanoTab endpoint on Base without friction; identity and payment live on different chains and neither cares.</p>
+<p>Both also ride the same open-standards wave as x402 and MCP: no platform lock-in, composable primitives, wallet-native by default.</p>
+
+<h2>Verdict: stack them, don't pick</h2>
+<div class="verdict">
+<p><strong>Use NanoTab if:</strong> you want per-call USDC revenue from agent buyers live today; you value open-source, self-hosting, and sub-1% fees.</p>
+<p><strong>Use ERC-8004 if:</strong> your agents need portable on-chain identity; you want decentralised reputation and validation instead of platform trust.</p>
+<p><strong>Use both if:</strong> you're building a serious agent service — ERC-8004 identity so buyers trust your agent, NanoTab paywall so your endpoint gets paid. Passport plus tollbooth.</p>
+</div>
+
+<p>The agentic economy needs both trust and settlement, and open standards are winning both races. Ship the paywall today, register the identity alongside it, iterate. (As of December 2026.)</p>
+
+<div class="cta">
+<a href="/#generate">Turn your API into a paid endpoint →</a>
+</div>
+<p style="text-align:center">Open-source on <a href="https://github.com/HectorTries/nanotab">github.com/HectorTries/nanotab</a> · Live on Base mainnet · More comparisons in the <a href="/blog/">NanoTab blog</a></p>
+
+<footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
+</div>
+</body>
+</html>
