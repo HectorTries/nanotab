@@ -23,3 +23,4 @@ Template: direct-answer structure (question answered in first 2 sentences → co
 - [x] nanotab-vs-mastercard-agent-pay (published 2026-11-30)
 - [x] nanotab-vs-solana-agent-kit (published 2026-12-02)
 - [x] nanotab-vs-erc-8004 (published 2026-12-04)
+- [x] nanotab-vs-l402 (published 2026-12-07)
