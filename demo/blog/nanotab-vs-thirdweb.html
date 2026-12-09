@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-0THZ48CWKF"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag("js", new Date());
+gtag("config", "G-0THZ48CWKF");
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NanoTab vs thirdweb: Which Should You Use for AI Agent Payments? (2026)</title>
+<meta name="description" content="NanoTab vs thirdweb compared for 2026: per-call USDC paywall vs full-stack web3 dev platform with Engine, wallets, and Nebula AI. Fees, setup, chains, agent fit, and who each is for.">
+<style>
+:root{--bg:#0a0d14;--fg:#f2f5f9;--mut:#9aa7b8;--acc:#5df2b8;--line:#1c2330;--card:#111623}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,-apple-system,sans-serif;line-height:1.7}
+.wrap{max-width:820px;margin:0 auto;padding:24px 20px 80px}
+nav{display:flex;justify-content:space-between;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}
+nav a{color:var(--mut);text-decoration:none;font-size:14px;margin-left:20px}nav a:hover{color:var(--fg)}
+.brand{font-weight:800;font-size:18px;color:var(--fg);text-decoration:none}
+h1{font-size:32px;margin:40px 0 8px;line-height:1.2}
+h2{font-size:23px;margin:44px 0 8px}
+.date{color:var(--mut);font-size:14px;margin-bottom:8px}
+p,li{color:#cfd8e3;font-size:15.5px}
+code{background:#1a2230;padding:2px 7px;border-radius:6px;font-size:14px;color:var(--acc)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;overflow-x:auto;font-size:14px}
+pre code{background:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:28px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 10px;text-align:left;color:#cfd8e3}
+th{background:var(--card);color:var(--fg)}
+.verdict{background:var(--card);border:1px solid rgba(93,242,184,.3);border-radius:12px;padding:20px 22px;margin:32px 0}
+.verdict p{margin:6px 0}
+.cta{text-align:center;margin:48px 0 16px}
+.cta a{display:inline-block;background:var(--acc);color:#0a0d14;font-weight:800;text-decoration:none;padding:14px 32px;border-radius:10px;font-size:16px}
+.cta a:hover{opacity:.9}
+a{color:var(--acc)}
+footer{margin-top:60px;padding-top:20px;border-top:1px solid var(--line);color:var(--mut);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+footer a{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="Primary">
+<a class="brand" href="/">NanoTab</a>
+<div><a href="/blog/">Blog</a><a href="/#generate">Generator</a><a href="/agents.html">Agents</a><a href="https://github.com/HectorTries/nanotab">GitHub</a></div>
+</nav>
+
+<h1>NanoTab vs thirdweb: Which Should You Use for AI Agent Payments?</h1>
+<div class="date">9 December 2026 · 6 min read</div>
+
+<p><strong>Should you use NanoTab or thirdweb for AI agent payments?</strong> If you want agents paying per API call this afternoon with a single paywall and near-zero fees, use NanoTab. If you're building a full onchain app — contracts, wallets, gasless transactions, AI-assisted development — and payments are one piece of a bigger stack, use thirdweb. They're the tollbooth and the construction company.</p>
+
+<p>thirdweb (founded 2021, raised ~$40M+) is the full-stack web3 development platform: prebuilt smart contracts, SDKs in every language, managed wallets and account abstraction, Engine (a hosted backend for sending transactions at scale), Pay (fiat-to-crypto checkout), and Nebula, their AI assistant that writes and deploys contracts from natural-language prompts. Millions of contracts have been deployed through it. NanoTab is a fraction of that surface: one thing — wrap an HTTP endpoint so agents pay USDC per call on Base — done well. Here's the honest breakdown.</p>
+
+<h2>At a glance</h2>
+<table>
+<tr><th></th><th>NanoTab</th><th>thirdweb</th></tr>
+<tr><td><strong>What it is</strong></td><td>Per-call USDC paywall (x402 product layer)</td><td>Full-stack web3 dev platform (contracts, wallets, infra)</td></tr>
+<tr><td><strong>Monetisation model</strong></td><td>Pay-per-call at the HTTP layer</td><td>Contract-level: mints, drops, checkout, subscriptions</td></tr>
+<tr><td><strong>Fee</strong></td><td>0.1% self-hosted · 2% via managed gateway</td><td>Platform fees vary by product (~0.5% on Pay + plan tiers); gas extra</td></tr>
+<tr><td><strong>Chains</strong></td><td>Base only (deliberate constraint)</td><td>10+ EVM chains incl. Base, Ethereum, Polygon, Arbitrum</td></tr>
+<tr><td><strong>Setup time</strong></td><td>Minutes (one prompt / one config)</td><td>Minutes for basics; days for a full app stack</td></tr>
+<tr><td><strong>MCP-native?</strong></td><td>Yes — MCP server included</td><td>No — SDK/API-first; agent use via custom integration</td></tr>
+<tr><td><strong>Best for</strong></td><td>Charging agents per API call</td><td>Building onchain apps end-to-end</td></tr>
+<tr><td><strong>Maturity</strong></td><td>Early (live on Base mainnet, 2026)</td><td>Established (2021, widely used, funded team)</td></tr>
+</table>
+
+<h2>Different layers: tollbooth vs construction company</h2>
+<p>The cleanest way to see it: thirdweb builds the <em>roads</em> — deploy a token, spin up wallets for your users, sponsor their gas, accept card checkout — while NanoTab is a <em>tollbooth</em> on one specific road: your HTTP API, charging per call. If your question is "how do agents pay me $0.05 per request," thirdweb doesn't directly answer it. You'd assemble Engine + a contract + auth logic and build the paywall yourself. NanoTab answers it in one step.</p>
+<p>Conversely, if your question is "how do I build an onchain game / marketplace / tokenised app with embedded wallets and gasless onboarding," NanoTab has nothing to say. It has no contracts, no wallet infra, no checkout. That's thirdweb's home turf, and it's genuinely good at it — prebuilt audited contracts alone save weeks.</p>
+
+<h2>Fees: NanoTab cheaper for micropayments</h2>
+<p>NanoTab self-hosted takes 0.1% — on a $0.05 call, a twentieth of a cent. thirdweb's costs are structured differently: plan tiers for platform usage, ~0.5% on Pay transactions, plus gas on whatever chain you settle on. For app-level revenue (a $50 NFT mint, a subscription), those fees are background noise. For 100,000 agent micro-calls a month at $0.05 each, per-transaction overhead at the contract layer — gas plus platform cut — eats the margin that NanoTab's HTTP-layer model preserves.</p>
+
+<h2>Agent fit: NanoTab is MCP-native, thirdweb is SDK-native</h2>
+<p>NanoTab ships an MCP server: any MCP-compatible agent discovers and pays for your endpoint through the standard tool-call flow. thirdweb's Nebula AI flips the direction — AI helps <em>you</em> build (generating contracts and transactions from prompts) rather than helping <em>agents</em> pay. An agent spending money through a thirdweb stack needs custom integration work against Engine or the SDKs; it works, but it's not the native idiom the way an x402 <code>402</code> challenge is.</p>
+
+<h2>Chains and reach: thirdweb wins clearly</h2>
+<p>Honesty demands the credit: thirdweb deploys across 10+ EVM chains, so your buyers can pay wherever they hold funds. NanoTab is USDC-on-Base only — a deliberate constraint that keeps fees near zero and settlement instant, but a real hurdle if your buyers live on Solana, Polygon, or anywhere else. If multi-chain reach matters more than micropayment margins, thirdweb's breadth wins.</p>
+
+<h2>Trust and identity: assemble it yourself either way</h2>
+<p>Neither is a trust layer out of the box. NanoTab has opt-in SafeSpend risk scoring (advisory, not enforcement). thirdweb gives you the primitives — signature-gated claims, allowlists, contract-level access control — from which you can <em>build</em> enforcement, but it ships as components, not policy. For high-value agentic work, pair either with identity (ERC-8004 registries, platform KYC).</p>
+
+<h2>Verdict: different jobs, natural stack</h2>
+<div class="verdict">
+<p><strong>Use NanoTab if:</strong> you want per-call USDC revenue from AI agents; micropayment margins matter; you want MCP-native discovery and minutes-to-live setup.</p>
+<p><strong>Use thirdweb if:</strong> you're building a full onchain app; you need contracts, embedded wallets, gasless UX, or multi-chain deployment; you want AI-assisted development via Nebula.</p>
+<p><strong>Use both if:</strong> you build the app on thirdweb and monetise the API with NanoTab — contracts and wallets from one, per-call agent revenue from the other. They stack cleanly.</p>
+</div>
+
+<p>The agent economy needs both construction companies and tollbooths. Build on the platform that fits your app, charge at the layer that fits your buyers. (As of December 2026.)</p>
+
+<div class="cta">
+<a href="/#generate">Turn your API into a paid endpoint →</a>
+</div>
+<p style="text-align:center">Open-source on <a href="https://github.com/HectorTries/nanotab">github.com/HectorTries/nanotab</a> · Live on Base mainnet · More comparisons in the <a href="/blog/">NanoTab blog</a></p>
+
+<footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
+</div>
+</body>
+</html>
