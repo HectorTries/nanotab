@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-0THZ48CWKF"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag("js", new Date());
+gtag("config", "G-0THZ48CWKF");
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NanoTab vs Privy: Which Should You Use for AI Agent Payments? (2026)</title>
+<meta name="description" content="NanoTab vs Privy compared for 2026: fees (0.1% self-host / 2% gateway vs per-MAU wallet pricing), role, onboarding, chains, and why they stack. Direct answer for builders.">
+<style>
+:root{--bg:#0a0d14;--fg:#f2f5f9;--mut:#9aa7b8;--acc:#5df2b8;--line:#1c2330;--card:#111623}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,-apple-system,sans-serif;line-height:1.7}
+.wrap{max-width:820px;margin:0 auto;padding:24px 20px 80px}
+nav{display:flex;justify-content:space-between;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}
+nav a{color:var(--mut);text-decoration:none;font-size:14px;margin-left:20px}nav a:hover{color:var(--fg)}
+.brand{font-weight:800;font-size:18px;color:var(--fg);text-decoration:none}
+h1{font-size:32px;margin:40px 0 8px;line-height:1.2}
+h2{font-size:23px;margin:44px 0 8px}
+.date{color:var(--mut);font-size:14px;margin-bottom:8px}
+p,li{color:#cfd8e3;font-size:15.5px}
+code{background:#1a2230;padding:2px 7px;border-radius:6px;font-size:14px;color:var(--acc)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;overflow-x:auto;font-size:14px}
+pre code{background:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:28px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 10px;text-align:left;color:#cfd8e3}
+th{background:var(--card);color:var(--fg)}
+.verdict{background:var(--card);border:1px solid rgba(93,242,184,.3);border-radius:12px;padding:20px 22px;margin:32px 0}
+.verdict p{margin:6px 0}
+.cta{text-align:center;margin:48px 0 16px}
+.cta a{display:inline-block;background:var(--acc);color:#0a0d14;font-weight:800;text-decoration:none;padding:14px 32px;border-radius:10px;font-size:16px}
+.cta a:hover{opacity:.9}
+a{color:var(--acc)}
+footer{margin-top:60px;padding-top:20px;border-top:1px solid var(--line);color:var(--mut);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+footer a{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="Primary">
+<a class="brand" href="/">NanoTab</a>
+<div><a href="/blog/">Blog</a><a href="/#generate">Generator</a><a href="/agents.html">Agents</a><a href="https://github.com/HectorTries/nanotab">GitHub</a></div>
+</nav>
+
+<h1>NanoTab vs Privy: Which Should You Use for AI Agent Payments?</h1>
+<div class="date">14 December 2026 · 6 min read</div>
+
+<p><strong>Should you use NanoTab or Privy for AI agent payments?</strong> They solve different halves of the problem: Privy gives your users and agents wallets without seed phrases, NanoTab lets you charge per API call. If you need to <em>collect</em> payment from agents, use NanoTab; if you need to <em>onboard</em> users or give agents wallets with email login, use Privy. Most serious builds will use both.</p>
+
+<p>This comparison confuses people because both sit in the "wallets + agents" space, but they barely overlap. Privy (founded 2021, acquired by Stripe in 2025) is embedded-wallet infrastructure: email/social login that silently creates a self-custodial wallet per user, plus server wallets for agents. NanoTab (open-source, 2026) is a monetisation layer: wrap any HTTP endpoint so agents pay USDC per call on Base via the x402 protocol. One is the front door, the other is the tollbooth. Here's the honest breakdown.</p>
+
+<h2>At a glance</h2>
+<table>
+<tr><th></th><th>NanoTab</th><th>Privy</th></tr>
+<tr><td><strong>Role</strong></td><td>Per-call payment collection (x402 paywall)</td><td>Embedded wallets + auth infrastructure</td></tr>
+<tr><td><strong>Fee</strong></td><td>0.1% self-hosted · 2% via managed gateway</td><td>Per-MAU pricing (free tier, then per active user); transaction/gas tooling extra</td></tr>
+<tr><td><strong>Model</strong></td><td>Open-source, self-hostable (MIT)</td><td>Proprietary SaaS (now part of Stripe)</td></tr>
+<tr><td><strong>Auth / onboarding</strong></td><td>None — wallet-to-wallet</td><td>Email, social, passkey login → embedded wallet</td></tr>
+<tr><td><strong>Agent support</strong></td><td>MCP-native; agents pay per call</td><td>Server wallets + programmatic wallets agents can hold</td></tr>
+<tr><td><strong>Chains</strong></td><td>USDC on Base (x402)</td><td>Multi-chain: EVM, Solana, Bitcoin-adjacent</td></tr>
+<tr><td><strong>Setup time</strong></td><td>Minutes (one prompt / one config)</td><td>Under an hour (SDK + dashboard config)</td></tr>
+<tr><td><strong>Maturity</strong></td><td>Early (live on Base mainnet, 2026)</td><td>Grown (millions of embedded wallets, Stripe-backed)</td></tr>
+</table>
+
+<h2>What each one actually does</h2>
+<p>The clearest way to see the difference: Privy answers "how does my user get a wallet without dealing with seed phrases?" A user signs in with email, Privy spins up an embedded wallet behind the scenes, your app can prompt transactions that the user approves with familiar UX. For agents, Privy's server wallets let a backend or agent hold and use a wallet programmatically with policy controls.</p>
+<p>NanoTab answers a different question: "how do I get paid when an agent calls my API?" You point NanoTab at your endpoint, it generates x402 paywall middleware, and every call requires a USDC payment on Base before your server responds. No accounts, no login SDK, no user management — just money per request.</p>
+<p>Notice neither replaces the other. Privy doesn't meter or charge for API calls. NanoTab doesn't do user login or wallet provisioning. Confusing them is like confusing the lock on your front door with the cash register inside the shop.</p>
+
+<h2>Fees: different things being priced</h2>
+<p>NanoTab charges a percentage of payment volume: 0.1% self-hosted, 2% via the managed gateway. On a $0.05 API call that's effectively nothing self-hosted. Pricing scales with revenue, which is exactly what you want from a monetisation layer.</p>
+<p>Privy charges per monthly active user — historically a free tier up to a threshold, then roughly $0.05/MAU at scale tiers, with add-ons for gas sponsorship and advanced policies. That's seat-style SaaS pricing for onboarding infrastructure. If your agent backend makes millions of calls through one server wallet, Privy's per-user cost is trivial — but you still need something (like NanoTab) to actually collect revenue on those calls.</p>
+
+<h2>Auth and onboarding: Privy wins outright</h2>
+<p>If your product has human users who need wallets, Privy is the obvious choice. Email and social login, passkeys, progressive security, account delegation — it's the most polished embedded-wallet UX in the industry, which is precisely why Stripe bought it. Millions of wallets have been created through Privy-powered apps.</p>
+<p>NanoTab has no auth story at all, by design. Wallet-to-wallet payments, no login required. That's a feature for agent-to-agent micropayments (no signup friction on a $0.02 call), but it means NanoTab will never onboard your human users.</p>
+
+<h2>Agent fit: complementary, not competing</h2>
+<p>Privy's server wallets give your agent a wallet it can hold and transact with — the "spender" side. Policies can restrict what the wallet may do, which matters when an autonomous agent holds real funds. Combined with Stripe's backing, this is becoming default infrastructure for agent wallets.</p>
+<p>NanoTab's MCP server gives your paid endpoint discoverability — the "earner" side. Any MCP-compatible agent can find your endpoint, see the price, pay USDC on Base, and get the response, all inside the standard tool-call flow. One stack holds the money; the other collects it.</p>
+<p>The natural architecture: your agent holds a Privy server wallet, and it spends from that wallet through NanoTab paywalls across the agent economy. Spender and tollbooth, same trip.</p>
+
+<h2>Chains and rails</h2>
+<p>Privy is multi-chain across EVM networks, Solana, and more — wherever your users are, their embedded wallet works. NanoTab is deliberately USDC-on-Base only: one chain, one asset, sub-second settlement, zero seller gas. If your buyers hold USDC on Base (increasingly the agent-economy default), NanoTab is frictionless; Privy's breadth matters more when you must serve users wherever they already are.</p>
+
+<h2>Verdict: different jobs — use both</h2>
+<div class="verdict">
+<p><strong>Use NanoTab if:</strong> you want to charge agents per API call in USDC; you want revenue live today with ~0% fees; you value open-source and self-hosting.</p>
+<p><strong>Use Privy if:</strong> you need to onboard human users with email/social login; your agents need managed server wallets with policies; you want Stripe-backed wallet infrastructure.</p>
+<p><strong>Use both if:</strong> you're building a real agent product — Privy onboards the users and holds the agent wallets; NanoTab meters and monetises the API calls. Front door plus tollbooth.</p>
+</div>
+
+<p>The agent economy needs both onboarding and monetisation. Pick the layer that matches the half of the problem you have today, and add the other when you grow. (As of December 2026.)</p>
+
+<div class="cta">
+<a href="/#generate">Turn your API into a paid endpoint →</a>
+</div>
+<p style="text-align:center">Open-source on <a href="https://github.com/HectorTries/nanotab">github.com/HectorTries/nanotab</a> · Live on Base mainnet · More comparisons in the <a href="/blog/">NanoTab blog</a></p>
+
+<footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
+</div>
+</body>
+</html>
