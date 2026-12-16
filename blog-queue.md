@@ -27,6 +27,6 @@ Template: direct-answer structure (question answered in first 2 sentences → co
 - [x] nanotab-vs-thirdweb (published 2026-12-09)
 - [x] nanotab-vs-alchemy-smart-wallets (published 2026-12-11)
 - [x] nanotab-vs-privy (published 2026-12-14)
-- [ ] nanotab-vs-dynamic-wallets
+- [x] nanotab-vs-dynamic-wallets (published 2026-12-16)
 - [ ] nanotab-vs-moralis-streams
 - [ ] nanotab-vs-coinbase-cdp
