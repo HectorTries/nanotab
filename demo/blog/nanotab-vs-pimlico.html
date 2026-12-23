@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-0THZ48CWKF"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag("js", new Date());
+gtag("config", "G-0THZ48CWKF");
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NanoTab vs Pimlico: Which Should You Use for AI Agent Payments? (2026)</title>
+<meta name="description" content="NanoTab vs Pimlico compared for 2026: charging agents per API call vs ERC-4337 bundler and paymaster infrastructure. Role, fees, gas sponsorship, and who each is for.">
+<style>
+:root{--bg:#0a0d14;--fg:#f2f5f9;--mut:#9aa7b8;--acc:#5df2b8;--line:#1c2330;--card:#111623}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,-apple-system,sans-serif;line-height:1.7}
+.wrap{max-width:820px;margin:0 auto;padding:24px 20px 80px}
+nav{display:flex;justify-content:space-between;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}
+nav a{color:var(--mut);text-decoration:none;font-size:14px;margin-left:20px}nav a:hover{color:var(--fg)}
+.brand{font-weight:800;font-size:18px;color:var(--fg);text-decoration:none}
+h1{font-size:32px;margin:40px 0 8px;line-height:1.2}
+h2{font-size:23px;margin:44px 0 8px}
+.date{color:var(--mut);font-size:14px;margin-bottom:8px}
+p,li{color:#cfd8e3;font-size:15.5px}
+code{background:#1a2230;padding:2px 7px;border-radius:6px;font-size:14px;color:var(--acc)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;overflow-x:auto;font-size:14px}
+pre code{background:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:28px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 10px;text-align:left;color:#cfd8e3}
+th{background:var(--card);color:var(--fg)}
+.verdict{background:var(--card);border:1px solid rgba(93,242,184,.3);border-radius:12px;padding:20px 22px;margin:32px 0}
+.verdict p{margin:6px 0}
+.cta{text-align:center;margin:48px 0 16px}
+.cta a{display:inline-block;background:var(--acc);color:#0a0d14;font-weight:800;text-decoration:none;padding:14px 32px;border-radius:10px;font-size:16px}
+.cta a:hover{opacity:.9}
+a{color:var(--acc)}
+footer{margin-top:60px;padding-top:20px;border-top:1px solid var(--line);color:var(--mut);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+footer a{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="Primary">
+<a class="brand" href="/">NanoTab</a>
+<div><a href="/blog/">Blog</a><a href="/#generate">Generator</a><a href="/agents.html">Agents</a><a href="https://github.com/HectorTries/nanotab">GitHub</a></div>
+</nav>
+
+<h1>NanoTab vs Pimlico: Which Should You Use for AI Agent Payments?</h1>
+<div class="date">23 December 2026 · 6 min read</div>
+
+<p><strong>Should you use NanoTab or Pimlico for AI agent payments?</strong> If you sell an API and want agents to pay you per call in USDC, use NanoTab. If you're building agent wallets and need them to transact without holding native gas token, use Pimlico — they solve adjacent problems, and serious agent stacks often use both.</p>
+
+<p>Pimlico is the account-abstraction infrastructure company: it runs the Alto bundler (submitting ERC-4337 UserOperations to chain), VerifyingPaymaster sponsorship, and Permissionless.js client libraries. NanoTab is a lightweight x402 paywall: wrap any HTTP endpoint so agents pay USDC per call on Base, keep 99.9%, done. Here's the honest breakdown.</p>
+
+<h2>At a glance</h2>
+<table>
+<tr><th></th><th>NanoTab</th><th>Pimlico</th></tr>
+<tr><td><strong>Role</strong></td><td>Seller side: collect per-call USDC</td><td>Wallet plumbing: bundler + gas sponsorship</td></tr>
+<tr><td><strong>Fee</strong></td><td>0.1% self-hosted · 2% via managed gateway</td><td>Paymaster/bundler fees + gas markup (plan-dependent)</td></tr>
+<tr><td><strong>Model</strong></td><td>Open-source, self-hostable (MIT)</td><td>Managed service (open-source Alto, proprietary hosted dashboard)</td></tr>
+<tr><td><strong>Settlement</strong></td><td>USDC on Base (x402 protocol)</td><td>Any ERC-20 via ERC-4337 UserOps, many chains</td></tr>
+<tr><td><strong>Gas handling</strong></td><td>Seller pays no gas; buyer wallet funds the payment</td><td>Paymaster can sponsor gas or accept ERC-20 fees</td></tr>
+<tr><td><strong>Setup time</strong></td><td>Minutes (one prompt / one config)</td><td>Hours (smart account, bundler/paymaster keys, policies)</td></tr>
+<tr><td><strong>MCP-native?</strong></td><td>Yes — MCP server included</td><td>No — SDK/library for dApps and wallets</td></tr>
+<tr><td><strong>Best for</strong></td><td>Indie devs selling to agents</td><td>Teams shipping ERC-4337 agent wallets</td></tr>
+<tr><td><strong>Maturity</strong></td><td>Early (live on Base mainnet, 2026)</td><td>Grown (live since 2023, funded, widely adopted)</td></tr>
+</table>
+
+<h2>Role: the tollbooth and the road crew</h2>
+<p>NanoTab is a tollbooth. It sits in front of your HTTP endpoint, returns HTTP 402 with payment terms, and releases the response when USDC settles. It assumes the visiting agent already has a funded wallet capable of paying — it does not create wallets, hold keys, or move gas.</p>
+<p>Pimlico builds the road. Its bundler packages and submits smart-account transactions; its paymaster can front the gas (in ETH or in the token being moved), set spending policies, and enforce rules like per-transaction caps. If your agent is a smart account that struggles with gas tokens, Pimlico is the layer that gets its transactions landed. Neither layer replaces the other.</p>
+
+<h2>Fees: NanoTab is cheaper for collecting; Pimlico is the cost of moving</h2>
+<p>NanoTab self-hosted takes 0.1% — on a $0.05 API call that's a fraction of a cent — and the managed gateway is 2%. That fee is for the paywall and settlement routing; it does not include the buyer's gas.</p>
+<p>Pimlico pricing is infrastructure pricing: bundler operations and paymaster sponsorship, typically billed against gas usage with a markup or subscription depending on plan. That's not a competing charge — it's the cost of getting a UserOperation included on chain, paid by whoever operates the wallet (often the app, via sponsorship, to give users a gasless experience). Comparing the two percentages directly is apples to oranges: NanoTab charges on revenue collected; Pimlico charges on transactions relayed.</p>
+
+<h2>Gas sponsorship: Pimlico's home turf</h2>
+<p>This is where Pimlico earns its keep and where honesty demands credit. Agent wallets holding only USDC can't pay Base gas in ETH they don't have. Pimlico's VerifyingPaymaster solves exactly that: sponsor the gas, accept ERC-20 payment, enforce allowlists and limits. NanoTab has no equivalent — a buyer agent using NanoTab needs a working wallet with gas handled by its own stack (which, in a full build, might well be Pimlico-backed).</p>
+<p>Conversely, if you're the seller in a simple EOA-to-EOA x402 flow on Base, you never need a bundler at all. NanoTab's stance is deliberately minimal: keep the paywall dumb, fast, and self-hostable.</p>
+
+<h2>Chains and breadth</h2>
+<p>NanoTab is USDC-on-Base only, built on the x402 HTTP-402 protocol. One chain, one asset, zero gas for the seller, sub-second settlement. If your agent buyers hold USDC on Base — increasingly the default for x402 agents — it's frictionless.</p>
+<p>Pimlico supports ERC-4337 broadly across EVM chains and is chain-agnostic by design. If you're shipping a multi-chain agent wallet product, that breadth is the point. If you just want to charge for an endpoint today, breadth you don't use is complexity you carry.</p>
+
+<h2>Setup complexity</h2>
+<p>NanoTab: point it at your HTTP endpoint, generate the x402 middleware, done in minutes. No signup, no KYB, no wallet infrastructure to operate.</p>
+<p>Pimlico: create a smart account (or adopt one), wire Permissionless.js, get bundler/paymaster API keys, configure sponsorship policies. An afternoon to a day for a competent team — and worth it if wallet UX is your product. For a weekend API side-project, it's scaffolding in search of a problem.</p>
+
+<h2>Verdict: it depends on which side of the payment you sit</h2>
+<div class="verdict">
+<p><strong>Use NanoTab if:</strong> you're selling data, compute, or API access to agents; you want per-call USDC payments live today; you value open-source and self-hosting; fees under 1% matter to you.</p>
+<p><strong>Use Pimlico if:</strong> you're building agent wallets or dApps; your users/agents can't be expected to hold gas token; you need ERC-4337 bundling, paymaster sponsorship, and policy controls across chains.</p>
+<p><strong>Use both if:</strong> you're building the full stack — Pimlico-powered agent wallets on the buying side, NanoTab tollbooth on the selling side. They're complementary layers, not substitutes.</p>
+</div>
+
+<p>The agentic-payments space is early enough that "which platform" matters less than "are you charging agents at all." Pick the layer your problem actually lives in, ship it, iterate. (As of December 2026.)</p>
+
+<div class="cta">
+<a href="/#generate">Turn your API into a paid endpoint →</a>
+</div>
+<p style="text-align:center">Open-source on <a href="https://github.com/HectorTries/nanotab">github.com/HectorTries/nanotab</a> · Live on Base mainnet · More comparisons in the <a href="/blog/">NanoTab blog</a></p>
+
+<footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
+</div>
+</body>
+</html>
