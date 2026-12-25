@@ -31,6 +31,6 @@ Template: direct-answer structure (question answered in first 2 sentences → co
 - [x] nanotab-vs-moralis-streams (published 2026-12-18)
 - [x] nanotab-vs-coinbase-cdp (published 2026-12-21)
 - [x] nanotab-vs-pimlico (published 2026-12-23)
-- [ ] nanotab-vs-rainbowkit (proposed next)
+- [x] nanotab-vs-rainbowkit (published 2026-12-25)
 - [ ] nanotab-vs-wagmi (proposed next)
 - [ ] nanotab-vs-chainlink-ccip (proposed next)
