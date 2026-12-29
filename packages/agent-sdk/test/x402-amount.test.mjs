@@ -1,6 +1,6 @@
 // Unit tests for x402 amount normalization: v2 quotes USDC base units,
 // v1 quotes cents. Run after build: npm run build && node test/x402-amount.test.mjs
-import { acceptAmountCents, acceptFeeBps, acceptFeeTo, usdcUnitsToCents } from '../dist/index.js';
+import { acceptAmountCents, acceptFeeBps, acceptFeeTo, usdcUnitsToCents, defaultPermitAmount, PERMIT_GAS_ALLOWANCE_UNITS } from '../dist/index.js';
 
 let fail = 0;
 const check = (name, cond, extra = '') => {
@@ -47,5 +47,11 @@ check('fee missing → 200 default', acceptFeeBps({ scheme: 'exact', network: 'b
 check('fee in extra → parsed', acceptFeeBps({ scheme: 'exact', network: 'base', maxAmountRequired: '1', payTo: WALLET, asset: USDC, extra: { fee: '0.1%', feeTo: FEE } }) === 10);
 check('feeTo in extra → returned', acceptFeeTo({ scheme: 'exact', network: 'base', maxAmountRequired: '1', payTo: WALLET, asset: USDC, extra: { feeTo: FEE } }) === FEE);
 check('bad feeTo ignored', acceptFeeTo({ scheme: 'exact', network: 'base', maxAmountRequired: '1', payTo: WALLET, asset: USDC, feeTo: 'nope' }) === undefined);
+
+// --- permit amount (Circle paymaster gas allowance) ---
+check('permit gas allowance = 200k units', PERMIT_GAS_ALLOWANCE_UNITS === 200000n);
+check('permit $0.05 gross → 250k units', defaultPermitAmount('5') === 250000n);
+check('permit $1.00 gross → 1.2M units', defaultPermitAmount('100') === 1200000n);
+check('permit $0.05 fits buyer balance 445931', defaultPermitAmount('5') <= 445931n);
 
 process.exit(fail ? 1 : 0);

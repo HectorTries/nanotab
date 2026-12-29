@@ -170,6 +170,16 @@ export function resolvePimlicoKey(explicit?: string): string {
   return v;
 }
 
+/** Gas allowance (USDC base units) added to the gross amount for the
+ *  Circle paymaster permit. 200_000 units = $0.20. */
+export const PERMIT_GAS_ALLOWANCE_UNITS = 200_000n;
+
+/** Default permit amount: gross payment + gas allowance, so a buyer with
+ *  a small balance ($0.05 item) is not blocked by a fixed 10 USDC permit. */
+export function defaultPermitAmount(amountCents: string): bigint {
+  return centsToUsdcUnits(amountCents) + PERMIT_GAS_ALLOWANCE_UNITS;
+}
+
 export interface SubmitSplitResult {
   userOpHash: Hex;
   txHash: string;
@@ -189,6 +199,8 @@ export async function submitSplitUserOp(args: {
   feeBps?: number;
   pimlicoKey?: string;
   rpcUrl?: string;
+  /** Permit allowance override (USDC base units). Default: gross + 200_000 gas allowance. */
+  permitAmount?: bigint;
   onStatus?: (msg: string) => void;
 }): Promise<SubmitSplitResult> {
   const { encodePacked, hexToBigInt } = await import('viem');
@@ -207,7 +219,7 @@ export async function submitSplitUserOp(args: {
   args.onStatus?.(`sender7702=${account.address}`);
 
   // EIP-2612 permit: authorize the Circle paymaster to pull gas-USDC.
-  const permitAmount = 10_000_000n; // 10 USDC allowance, covers gas
+  const permitAmount = args.permitAmount ?? defaultPermitAmount(args.amountCents);
   const deadline = (1n << 256n) - 1n;
   const eip2612Abi = [...ERC20_ABI,
     { inputs: [{ name: 'owner', type: 'address' }], name: 'nonces', outputs: [{ type: 'uint256' }], stateMutability: 'view', type: 'function' },
