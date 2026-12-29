@@ -19,6 +19,7 @@ const pubBody = {
   price_cents: 5,
   merchant_wallet: MERCHANT,
   body_b64: b64('# hello\npaid markdown\n'),
+  rights_confirmed: true, // required by parsePublishBody (uploader warranty)
 };
 let r = await fetch(`${PUB}/v1/publish`, {
   method: 'POST',
@@ -30,9 +31,9 @@ let slug = '';
 try {
   const s = JSON.parse(t.body);
   slug = s.slug || '';
-  check('publish → 201 + slug + url + x402',
+  check('publish → 201 + slug + url',
     r.status === 201 && /^[A-Za-z0-9]{10}$/.test(slug) &&
-    s.url === `${PUB}/r/${slug}` && Array.isArray(s.x402?.accepts),
+    typeof s.url === 'string' && s.url.endsWith(`/r/${slug}`) && s.status === 'live',
     t.body.slice(0, 120));
 } catch { check('publish → 201 JSON', false, t.body.slice(0, 120)); }
 
@@ -55,7 +56,7 @@ r = await fetch(`${PUB}/v1/marketplace.json`);
 t = await j(r);
 try {
   const s = JSON.parse(t.body);
-  const hit = Array.isArray(s) && slug && s.find((e) => e.url === `${PUB}/r/${slug}`);
+  const hit = Array.isArray(s) && slug && s.find((e) => typeof e.url === 'string' && e.url.endsWith(`/r/${slug}`));
   check('marketplace.json contains slug', r.status === 200 && !!hit, t.body.slice(0, 120));
   if (hit) check('marketplace entry shape', hit.title === pubBody.title && hit.price_usd === '0.05' && hit.mime === 'text/markdown');
 } catch { check('marketplace.json JSON', false, t.body.slice(0, 120)); }

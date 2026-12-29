@@ -18,8 +18,8 @@ app.get('/keyword/:term', nanotabCharge({ price: 0.02, wallet: '0xMERCHANT' }), 
 
 ## Verification
 
-Structural: well-formed header, `to` == merchant (case-insensitive), `amount` ≥ price (BigInt compare), asset == USDC-on-Base, network == `base` when present. Full EIP-191 signature recovery is enforced at the gateway (`workers/gateway`); use this middleware behind the gateway or add an async sig check in your own stack.
+Structural: well-formed header, `to` == merchant (case-insensitive), `amount` ≥ price (BigInt compare), asset == USDC-on-Base, network == `base` when present — **plus fail-closed on-chain verification**: the proof must carry `txHash` (single-tx UserOp carrying both split legs, or the merchant leg of the two-transfer path) and/or `feeTxHash` (fee leg), `from` must be present, and `eth_getTransactionReceipt` must show the exact 10bps split legs (net → merchant, fee → protocol wallet) with sender == `from`. Signed-only proofs get `402 settlement_required`. (No EIP-191 recovery in this package: the receipt legs prove `from` paid.)
 
-Settlement accounting (0.1% self-host fee split) is logged per call; on-chain merchant transfer happens at the gateway when `SETTLER_KEY` is configured.
+Pass `rpcUrl` in charge options to use a private Base RPC instead of `https://mainnet.base.org`. Settlement (0.1% self-host fee split) is verified on-chain per call and logged; there is no gateway settler fallback.
 
 > 0.1% self-host protocol fee to NanoTab on every paid call, non-optional (2% via the managed gateway).

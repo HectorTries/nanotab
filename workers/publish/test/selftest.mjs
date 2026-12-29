@@ -46,6 +46,7 @@ const post = (body, headers = {}) => req('/v1/publish', {
 const good = () => ({
   title: 'Q3 keyword pack', mime: 'text/markdown', price_cents: 5,
   merchant_wallet: WALLET, body_b64: Buffer.from('# hello\npaid content').toString('base64'),
+  rights_confirmed: true, // required by parsePublishBody (uploader warranty)
 });
 
 // --- POST /v1/publish: accountless (no login gate) ---
@@ -152,7 +153,9 @@ let slug, url;
   r = await worker.fetch(req(`/r/${slug}`, { headers: { 'X-Payment': bad } }), env, {});
   check('get: underpay proof → 402', r.status === 402);
 
-  // Valid signed proof (no txHash → authorized-logged) → 200 with bytes.
+  // Valid SIGNED-ONLY proof (no txHash) → FAIL CLOSED: 402 settlement_required,
+  // no content, no counter. (Regression: this used to serve 200 authorized-logged.)
+  // Settled-path coverage lives in test/settlement-failclosed.mjs (wrangler dev + fake RPC).
   const acct = privateKeyToAccount(generatePrivateKey());
   const split = { feeTo: '0xc47b6d6a4137373ab169aeeedb95971d4939ef0b', feeAmount: '1000', merchantAmount: '49000' };
   const proof = {
@@ -164,14 +167,15 @@ let slug, url;
   const goodPay = Buffer.from(JSON.stringify(proof)).toString('base64');
   r = await worker.fetch(req(`/r/${slug}`, { headers: { 'X-Payment': goodPay } }), env, {});
   const body = await r.text();
-  check('get: valid payment → 200 content', r.status === 200 && body === '# hello\npaid content', `status=${r.status}`);
-  check('get: content-type + nosniff + x-nanotab headers',
-    r.headers.get('content-type') === 'text/markdown' &&
-    r.headers.get('x-content-type-options') === 'nosniff' &&
-    r.headers.get('x-nanotab') === 'authorized-logged' &&
-    typeof r.headers.get('x-nanotab-settle') === 'string');
-  const rec = JSON.parse(await kv.get(`r:${slug}`));
-  check('get: paid_calls incremented', rec.paid_calls === 1);
+  check('get: signed-only proof → 402 settlement_required (no content)',
+    r.status === 402 && body.includes('settlement_required') && !body.includes('# hello\npaid content'),
+    `status=${r.status} body=${body.slice(0, 120)}`);
+  check('get: settlement 402 carries Payment-Required header mirroring body',
+    (r.headers.get('Payment-Required') || '').includes('settlement_required'));
+  {
+    const rec0 = JSON.parse(await kv.get(`r:${slug}`));
+    check('get: signed-only proof does NOT increment paid_calls', rec0.paid_calls === 0);
+  }
 }
 
 // --- GET /v1/marketplace.json ---

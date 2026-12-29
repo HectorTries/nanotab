@@ -7,7 +7,8 @@
     "deploy": "wrangler deploy",
     "test": "node test/smoke-publish.mjs",
     "test:jev": "node test/selftest-jev.mjs",
-    "test:ingest": "node test/ingest.test.mjs"
+    "test:ingest": "node test/ingest.test.mjs",
+    "test:settlement": "node test/settlement-failclosed.mjs"
   },
   "devDependencies": {
     "wrangler": "^3.114.0"

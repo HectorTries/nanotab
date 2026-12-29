@@ -19,6 +19,10 @@ export interface ChargeOptions {
   wallet: string;
   network?: string;
   asset?: string;
+  /** Base JSON-RPC URL for receipt verification (default https://mainnet.base.org). */
+  rpcUrl?: string;
+  /** Protocol fee recipient (default NANOTAB_PROTOCOL_WALLET). */
+  feeWallet?: string;
   /** Public base URL for the 402 resource field, e.g. 'https://nanotab.dev/saveshare'.
    *  Needed behind a reverse proxy that strips a path prefix — otherwise the
    *  resource would show the internal http://127.0.0.1:port/... URL. */
@@ -32,15 +36,23 @@ export interface PaymentProof {
   network?: string;
   signature: string;
   from?: string;
+  /** On-chain merchant-transfer tx (buyer UserOp tx, or first of two wallet transfers). REQUIRED. */
+  txHash?: string;
+  /** Separate on-chain fee-transfer tx (two-transfer wallet path). */
+  feeTxHash?: string;
+  /** ERC-4337 UserOp hash when the buyer settled via a bundler (informational). */
+  userOpHash?: string;
+  /** Atomic split legs committed by the payer (USDC base units). */
+  split?: { feeTo: string; feeAmount: string; merchantAmount: string };
 }
 
 export function usdToCents(usd: number): string {
   return String(Math.round(usd * 100));
 }
 
-/** Structural verification: well-formed X-Payment, right merchant, sufficient amount,
- *  USDC-on-Base asset. Signature recovery (EIP-191) is enforced at the gateway;
- *  use this middleware behind the gateway or add async sig check in your own stack. */
+/** Structural verification ONLY: well-formed X-Payment, right merchant, sufficient
+ *  amount, USDC-on-Base asset. This alone does NOT prove payment — nanotabCharge
+ *  additionally requires a verified on-chain receipt (see below). */
 export function verifyMockPayment(header: string, expected: { to: string; amountCents: string }): PaymentProof {
   let proof: PaymentProof;
   try {
@@ -59,17 +71,131 @@ export function verifyMockPayment(header: string, expected: { to: string; amount
   return proof;
 }
 
+const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const WALLET_RE = /^0x[0-9a-fA-F]{40}$/;
+
+/** ASCII-safe JSON for header values (ByteString): escape non-ASCII as \uXXXX. */
+function headerJson(v: unknown): string {
+  return JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+function padTopic(addr: string): string {
+  return '0x' + addr.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+}
+
+/** Sum USDC Transfer logs payer→`to` in one receipt; sender must be the payer. */
+function legTotal(receipt: any, payer: string, to: string): bigint {
+  const fromTopic = padTopic(payer);
+  const toTopic = padTopic(to);
+  let total = 0n;
+  for (const l of receipt?.logs ?? []) {
+    if (
+      String(l.address ?? '').toLowerCase() === USDC_BASE.toLowerCase() &&
+      String(l.topics?.[0] ?? '').toLowerCase() === ERC20_TRANSFER_TOPIC &&
+      String(l.topics?.[1] ?? '').toLowerCase() === fromTopic &&
+      String(l.topics?.[2] ?? '').toLowerCase() === toTopic
+    ) {
+      total += BigInt(l.data ?? '0x0');
+    }
+  }
+  return total;
+}
+
+async function fetchReceipt(rpcUrl: string, txHash: string): Promise<any> {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) throw new Error('invalid txHash format');
+  let receipt: any = null;
+  for (let i = 0; i < 5; i++) {
+    const res = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [txHash] }),
+    });
+    const j: any = await res.json().catch(() => null);
+    receipt = j?.result ?? null;
+    if (receipt) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (!receipt) throw new Error('transaction not found yet (wait for confirmation and retry)');
+  if (receipt.status !== '0x1') throw new Error('transaction failed on-chain');
+  return receipt;
+}
+
 /**
- * nanotabCharge({ price, wallet }) — Express middleware.
- * No X-Payment header → 402 with x402 payment spec.
- * With header → structural verify, log gross/fee/net settlement, call next().
+ * FAIL-CLOSED on-chain settlement check (10bps self-host split):
+ *  - two-tx path: txHash totals exactly net payer→merchant AND feeTxHash
+ *    totals exactly fee payer→feeWallet;
+ *  - single-tx path (buyer UserOp): one receipt contains BOTH exact legs
+ *    from the payer (combined gross when merchant == feeWallet).
+ * Sender of every leg must equal proof.from.
+ */
+async function verifyOnchainSettlement(
+  rpcUrl: string,
+  proof: PaymentProof,
+  expected: { merchant: string; feeWallet: string; amountCents: string },
+): Promise<void> {
+  if (!proof.from || !WALLET_RE.test(proof.from)) throw new Error('payment proof missing payer (from)');
+  if (!proof.txHash) {
+    throw new Error(
+      'settlement_required: submit the on-chain USDC transfer(s) first, then retry with txHash ' +
+        '(and feeTxHash for the two-transfer path); signed-only proofs no longer unlock content',
+    );
+  }
+  const grossUnits = BigInt(expected.amountCents) * 10n ** 4n;
+  const feeUnits = protocolFeeUnits(expected.amountCents);
+  const netUnits = grossUnits - feeUnits;
+  if (proof.split) {
+    if (
+      proof.split.feeTo.toLowerCase() !== expected.feeWallet.toLowerCase() ||
+      BigInt(proof.split.feeAmount) !== feeUnits ||
+      BigInt(proof.split.merchantAmount) !== netUnits
+    ) {
+      throw new Error(`fee split mismatch (need fee ${feeUnits} → ${expected.feeWallet}, net ${netUnits} → ${expected.merchant})`);
+    }
+  }
+  const receipt = await fetchReceipt(rpcUrl, proof.txHash);
+  if (proof.feeTxHash) {
+    const feeReceipt = await fetchReceipt(rpcUrl, proof.feeTxHash);
+    const net = legTotal(receipt, proof.from, expected.merchant);
+    if (net !== netUnits) {
+      throw new Error(`merchant leg must total exactly ${netUnits} units from payer ${proof.from} (got ${net})`);
+    }
+    const fee = legTotal(feeReceipt, proof.from, expected.feeWallet);
+    if (fee !== feeUnits) {
+      throw new Error(`fee leg must total exactly ${feeUnits} units from payer ${proof.from} (got ${fee})`);
+    }
+    return;
+  }
+  if (expected.merchant.toLowerCase() === expected.feeWallet.toLowerCase()) {
+    const total = legTotal(receipt, proof.from, expected.merchant);
+    if (total !== grossUnits) {
+      throw new Error(`combined leg to merchant/fee wallet must total exactly ${grossUnits} units from payer ${proof.from} (got ${total})`);
+    }
+    return;
+  }
+  const net = legTotal(receipt, proof.from, expected.merchant);
+  const fee = legTotal(receipt, proof.from, expected.feeWallet);
+  if (net !== netUnits || fee !== feeUnits) {
+    throw new Error(
+      `tx must contain exact split legs from payer ${proof.from} (need net ${netUnits} → merchant + fee ${feeUnits} → fee wallet; got net ${net}, fee ${fee})`,
+    );
+  }
+}
+
+/**
+ * nanotabCharge({ price, wallet }) — Express middleware. FAIL CLOSED:
+ * No X-Payment header → 402 with x402 payment spec (+ Payment-Required header).
+ * With header → structural verify + on-chain receipt verification of the
+ * exact 10bps split legs from proof.from; only then call next().
+ * (No EIP-191 recovery here: the receipt legs themselves prove proof.from paid.)
  */
 export function nanotabCharge(opts: ChargeOptions) {
   const network = opts.network ?? NETWORK;
   const asset = opts.asset ?? USDC_BASE;
   const amountCents = usdToCents(opts.price);
+  const rpcUrl = opts.rpcUrl ?? 'https://mainnet.base.org';
+  const feeWallet = opts.feeWallet ?? NANOTAB_PROTOCOL_WALLET;
 
-  return (req: Request, res: Response, next: NextFunction): void => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const header = req.header('X-Payment');
     // Public resource URL: explicit baseUrl wins; else respect proxy headers
     // (requires app.set('trust proxy') or a proxy that sets X-Forwarded-*).
@@ -80,7 +206,7 @@ export function nanotabCharge(opts: ChargeOptions) {
       : `${proto}://${host}${req.originalUrl}`;
 
     if (!header) {
-      res.status(402).json({
+      const body = {
         x402Version: 1,
         accepts: [
           {
@@ -91,25 +217,35 @@ export function nanotabCharge(opts: ChargeOptions) {
             payTo: opts.wallet,
             asset,
             fee: '0.1%',
+            extra: { name: 'USD Coin', version: '2' },
           },
         ],
-      });
+      };
+      res.setHeader('Payment-Required', headerJson(body));
+      res.status(402).json(body);
       return;
     }
 
+    let proof: PaymentProof;
     try {
-      verifyMockPayment(header, { to: opts.wallet, amountCents });
+      proof = verifyMockPayment(header, { to: opts.wallet, amountCents });
+      await verifyOnchainSettlement(rpcUrl, proof, { merchant: opts.wallet, feeWallet, amountCents });
     } catch (e) {
-      res.status(402).json({ error: (e as Error).message });
+      const err = e as Error;
+      const body = {
+        error: err.message,
+        ...(err.message.startsWith('settlement_required') ? { code: 'settlement_required' } : {}),
+      };
+      res.setHeader('Payment-Required', headerJson(body));
+      res.status(402).json(body);
       return;
     }
 
-    // Settlement accounting: payer authorized off-chain (sig verified at gateway);
-    // on-chain USDC transfer is settled by the gateway settler. Log the split.
+    // Settlement verified on-chain: log the split and serve.
     const gross = Number(amountCents) / 100;
     const fee = (gross * NANOTAB_FEE_BPS) / 10_000;
     console.log(
-      `[nanotab] authorized $${gross.toFixed(2)} → ${opts.wallet} (fee 0.1% $${fee.toFixed(4)}, net $${(gross - fee).toFixed(4)}) [base mainnet USDC; on-chain settle via gateway]`
+      `[nanotab] settled $${gross.toFixed(2)} → ${opts.wallet} (fee 0.1% $${fee.toFixed(4)}, net $${(gross - fee).toFixed(4)}) [on-chain verified tx ${proof.txHash}]`
     );
     next();
   };

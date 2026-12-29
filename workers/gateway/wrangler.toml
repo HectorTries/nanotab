@@ -5,9 +5,10 @@ compatibility_date = "2025-06-01"
 # --- NanoTab config: MAINNET (Base, USDC 0x833589fcD6eDB6e08f4C7c32d4f71B54BdA4B4E5) ---
 # Hector must set the real merchant address:
 #   wrangler secret put MERCHANT_WALLET   (or edit [vars] below)
-# Optional on-chain settlement + fee wallet:
-#   wrangler secret put SETTLER_KEY       (settler private key — NEVER commit)
+# Optional fee wallet:
 #   wrangler secret put FEE_WALLET        (NanoTab fee recipient)
+# Settlement is buyer-paid on-chain only (txHash verified; fail closed).
+# A SETTLER_KEY secret, if one still exists on the deployed worker, is ignored.
 [vars]
 ORIGIN_URL = "https://origin.nanotab.dev"
 PRICE_USD_CENTS = "5"
@@ -19,11 +20,11 @@ ASSET = "0x833589fcD6eDB6e08f4C7c32d4f71B54BdA4B4E5"
 # Requires TYPESAFE_API_KEY as wrangler secret (NEVER commit).
 NANOTAB_JEV_ENABLED = "1"
 
-# Paid-call stats (public GET /stats). Create once, then paste the id here:
-#   wrangler kv namespace create NANOTAB_STATS
-# [[kv_namespaces]]
-# binding = "NANOTAB_STATS"
-# id = "<paste-id-here>"
+# Paid-call stats (public GET /stats) + tx replay registry (keys tx:<hash>).
+# Created 2026-12-29 via: wrangler kv namespace create NANOTAB_STATS
+[[kv_namespaces]]
+binding = "NANOTAB_STATS"
+id = "41ac0c9d6b294cc1a393a848c8993d1b"
 
 [dev]
 port = 8787

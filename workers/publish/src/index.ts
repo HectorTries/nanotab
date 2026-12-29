@@ -10,11 +10,15 @@
 //   live instantly. Agent links differ: POST /v1/agent/submit (X-Agent-Key)
 //   queues status 'pending' → GET /r/:slug 403 until the owner approves via
 //   GET /v1/agent/pending + POST /v1/agent/review (ADMIN_KEY; see /agent-auth).
-// GET /r/:slug + GET /p/:slug  one listing, routed by intent: a valid
-//   X-Payment → R2 bytes with x-nanotab:* headers (buyer-tx verify only —
-//   NO settler on publish); unpaid + Accept: application/json or an
-//   agent-style User-Agent → 402 (same body shape as the gateway,
-//   per-listing payTo/amount); unpaid browser/discovery-crawler → 200
+// GET /r/:slug + GET /p/:slug  one listing, routed by intent: an X-Payment
+//   whose on-chain USDC transfers are VERIFIED first (txHash+feeTxHash exact
+//   legs from proof.from, or a single txHash via verifyBuyerTx) → R2 bytes
+//   with x-nanotab:* headers. FAIL CLOSED: a signed-only proof (no txHash),
+//   a missing/wrong payer signature, a replayed tx, or unverified legs →
+//   402 settlement_required/already_settled, NO content, NO counter.
+//   Unpaid + Accept: application/json or an agent-style User-Agent → 402
+//   (same body shape as the gateway, per-listing payTo/amount, mirrored in
+//   a Payment-Required header); unpaid browser/discovery-crawler → 200
 //   teaser with the free abstract (never 402, never the paid body).
 // GET /v1/marketplace.json  public flat listing file (day-one discovery).
 // GET /robots.txt, /llms.txt, /sitemap.xml  crawler/AI discovery.
@@ -393,11 +397,66 @@ function listing402Body(reqUrl: string, l: Listing, feeBps: number, feeTo: strin
         fee: `${feeBps / 100}%`,
         feeTo,
         bazaar,
-        extra: { fee: `${feeBps / 100}%`, feeTo },
+        // EIP-712 USDC name/version so x402 clients can build exact-transfer authorizations.
+        extra: { fee: `${feeBps / 100}%`, feeTo, name: 'USD Coin', version: '2' },
       },
     ],
     extensions: { bazaar: bazaarSchema },
   };
+}
+
+// ASCII-safe JSON for header values (ByteString): escape non-ASCII as
+// \uXXXX so JSON.parse recovers the exact body while headers stay valid
+// even when a listing title contains Unicode.
+function headerJson(v: unknown): string {
+  return JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+// 402 response whose Payment-Required header mirrors the 402 body exactly
+// (x402 discoverability: clients that only read headers still get terms).
+function listing402Response(
+  reqUrl: string,
+  l: Listing,
+  feeBps: number,
+  feeTo: string,
+  extra?: { error?: string; code?: string },
+): Response {
+  const body = {
+    ...listing402Body(reqUrl, l, feeBps, feeTo),
+    ...(extra?.error ? { error: extra.error } : {}),
+    ...(extra?.code ? { code: extra.code } : {}),
+  };
+  return Response.json(body, {
+    status: 402,
+    headers: {
+      'content-security-policy': 'sandbox',
+      'x-content-type-options': 'nosniff',
+      'vary': 'Accept, User-Agent',
+      'access-control-allow-origin': '*',
+      'Payment-Required': headerJson(body),
+    },
+  });
+}
+
+// --- Tx replay registry (KV NANOTAB_LISTINGS, keys `tx:<hash-lc>`) ---
+// One on-chain payment unlocks content exactly once. Checked before serving,
+// written only after the transfers verify on-chain. ~90d TTL.
+const TX_REPLAY_TTL_S = 7776000;
+
+async function txAlreadySettled(kv: KVNamespace, txHash: string): Promise<boolean> {
+  try {
+    return !!(await kv.get(`tx:${txHash.toLowerCase()}`));
+  } catch {
+    return false; // registry read degraded: on-chain verify below still gates
+  }
+}
+
+async function markTxSettled(kv: KVNamespace, txHash: string, slug: string, payer: string): Promise<void> {
+  await kv.put(
+    `tx:${txHash.toLowerCase()}`,
+    JSON.stringify({ slug, payer, ts: new Date().toISOString() }),
+    { expirationTtl: TX_REPLAY_TTL_S },
+  );
 }
 
 // --- Owner review guard: ADMIN_KEY only (no accounts, no cookies) ---
@@ -1007,15 +1066,7 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
       });
     }
     const payUrl = surface === 'p' ? `${origin}/r/${slug}` : req.url;
-    return Response.json(listing402Body(payUrl, listing, feeBps, feeTo), {
-      status: 402,
-      headers: {
-        'content-security-policy': 'sandbox',
-        'x-content-type-options': 'nosniff',
-        'vary': 'Accept, User-Agent',
-        'access-control-allow-origin': '*',
-      },
-    });
+    return listing402Response(payUrl, listing, feeBps, feeTo);
   }
 
   let proof: PaymentProof;
@@ -1025,42 +1076,66 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
     proof = verifyPayment(header, listing.merchant_wallet, listing.price_cents);
     // Atomic split enforcement: fee leg present + exact BEFORE signature.
     ({ feeUnits, netUnits } = verifyFeeSplit(proof, listing.price_cents, feeBps, env.FEE_WALLET));
-    if (proof.from) {
-      // Split-committed message (split is mandatory on every paid call).
-      const msg = proof.split?.feeTo
-        ? splitPaymentMessage({
-            to: proof.to, amount: proof.amount, asset: proof.asset,
-            feeTo: proof.split.feeTo, feeAmount: proof.split.feeAmount,
-            merchantAmount: proof.split.merchantAmount,
-          })
-        : paymentMessage({ to: proof.to, amount: proof.amount, asset: proof.asset });
-      const ok = await verifyMessage({
-        address: proof.from as Address,
-        message: msg,
-        signature: proof.signature as Hex,
-      });
-      if (!ok) throw new Error('invalid payment signature');
+    // FAIL CLOSED: payer identity + EIP-191 signature are mandatory.
+    // (Previously a missing `from` skipped the signature check entirely.)
+    if (!proof.from || !WALLET_RE.test(proof.from)) {
+      throw new Error('payment proof missing payer (from)');
     }
+    // Split-committed message (split is mandatory on every paid call).
+    const msg = proof.split?.feeTo
+      ? splitPaymentMessage({
+          to: proof.to, amount: proof.amount, asset: proof.asset,
+          feeTo: proof.split.feeTo, feeAmount: proof.split.feeAmount,
+          merchantAmount: proof.split.merchantAmount,
+        })
+      : paymentMessage({ to: proof.to, amount: proof.amount, asset: proof.asset });
+    const ok = await verifyMessage({
+      address: proof.from as Address,
+      message: msg,
+      signature: proof.signature as Hex,
+    });
+    if (!ok) throw new Error('invalid payment signature');
   } catch (e) {
-    return Response.json({ error: (e as Error).message }, { status: 402 });
+    return listing402Response(req.url, listing, feeBps, feeTo, { error: (e as Error).message });
   }
 
-  // Buyer-UserOp path: txHash present → confirm receipt on-chain FIRST.
-  // Publish has NO settler; without txHash → authorized-logged fallback.
+  // FAIL CLOSED: content serves ONLY after verified on-chain settlement.
+  // A signed-only proof (signature but no txHash) proves intent, not payment.
+  if (!proof.txHash) {
+    return listing402Response(req.url, listing, feeBps, feeTo, {
+      error:
+        'settlement_required: submit the on-chain USDC transfer(s) first, then retry with txHash ' +
+        '(and feeTxHash for the two-transfer wallet path); signed-only proofs no longer unlock content',
+      code: 'settlement_required',
+    });
+  }
+  const settledHashes = proof.feeTxHash ? [proof.txHash, proof.feeTxHash] : [proof.txHash];
+  for (const h of settledHashes) {
+    if (await txAlreadySettled(kv, h)) {
+      return listing402Response(req.url, listing, feeBps, feeTo, {
+        error: `already_settled: transaction ${h} already unlocked content (one payment = one unlock)`,
+        code: 'already_settled',
+      });
+    }
+  }
+
   const gross = Number(listing.price_cents) / 100;
   let settleNote: string;
-  let nanotabHeader: string;
+  const nanotabHeader = 'settled-onchain';
   if (proof.txHash && proof.feeTxHash) {
     try {
-      await verifyUsdcTransfer(env.BASE_RPC_URL, proof.txHash, listing.merchant_wallet, netUnits);
-      await verifyUsdcTransfer(env.BASE_RPC_URL, proof.feeTxHash, feeTo, feeUnits);
-      settleNote = `buyer transfers confirmed on-chain (net ${netUnits} → ${listing.merchant_wallet} tx ${proof.txHash}; fee ${feeUnits} → ${feeTo} tx ${proof.feeTxHash})`;
-      nanotabHeader = 'settled-onchain';
+      // Exact legs, sender == proof.from (checked inside).
+      await verifyUsdcTransfer(env.BASE_RPC_URL, proof.txHash, listing.merchant_wallet, netUnits, proof.from as string);
+      await verifyUsdcTransfer(env.BASE_RPC_URL, proof.feeTxHash, feeTo, feeUnits, proof.from as string);
+      settleNote = `buyer transfers confirmed on-chain (net ${netUnits} -> ${listing.merchant_wallet} tx ${proof.txHash}; fee ${feeUnits} -> ${feeTo} tx ${proof.feeTxHash})`;
       console.log(`[nanotab-publish] settled $${gross.toFixed(2)} (${slug}): ${settleNote}`);
     } catch (e) {
-      return Response.json({ error: (e as Error).message }, { status: 402 });
+      return listing402Response(req.url, listing, feeBps, feeTo, { error: (e as Error).message });
     }
-  } else if (proof.txHash) {
+  } else {
+    // Single-tx path (buyer UserOp batch, or one tx carrying both legs):
+    // verifyBuyerTx requires BOTH exact legs from one payer in this tx, and
+    // that payer must be the signer (proof.from).
     try {
       const v = await verifyBuyerTx({
         rpcUrl: env.BASE_RPC_URL,
@@ -1070,18 +1145,22 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
         txHash: proof.txHash,
         amountCents: listing.price_cents,
       });
-      settleNote = `buyer UserOp ${proof.txHash} confirmed on-chain (net ${netUnits} → ${listing.merchant_wallet}, fee ${feeUnits} → ${feeTo}, payer ${v.payer})`;
-      nanotabHeader = 'settled-onchain';
+      if (v.payer.toLowerCase() !== (proof.from as string).toLowerCase()) {
+        throw new Error('transaction payer does not match proof.from');
+      }
+      settleNote = `buyer UserOp ${proof.txHash} confirmed on-chain (net ${netUnits} -> ${listing.merchant_wallet}, fee ${feeUnits} -> ${feeTo}, payer ${v.payer})`;
       console.log(`[nanotab-publish] settled $${gross.toFixed(2)} (${slug}): ${settleNote}`);
     } catch (e) {
-      return Response.json({ error: (e as Error).message }, { status: 402 });
+      return listing402Response(req.url, listing, feeBps, feeTo, { error: (e as Error).message });
     }
-  } else {
-    settleNote = `fee accounting logged (no settler on publish: merchant net ${netUnits} units to ${listing.merchant_wallet}, fee ${feeUnits} units @${feeBps}bps to ${feeTo}; payer-authorized off-chain, payer submits on-chain transfer)`;
-    nanotabHeader = 'authorized-logged';
-    console.log(
-      `[nanotab-publish] authorized $${gross.toFixed(2)} (${slug}) → ${listing.merchant_wallet} (sig ${proof.signature.slice(0, 18)}… from ${proof.from ?? 'unknown'}) [${settleNote}]`
-    );
+  }
+
+  // Verified on-chain → burn the tx hash(es) in the replay registry BEFORE
+  // serving content or incrementing counters (one payment = one unlock).
+  try {
+    for (const h of settledHashes) await markTxSettled(kv, h, slug, proof.from as string);
+  } catch (e) {
+    console.log(`[nanotab-publish] replay-registry write failed (non-fatal): ${(e as Error).message}`);
   }
 
   const obj = isDemo ? { body: new Blob([DEMO_BODY], { type: listing.mime }).stream() } : await getBytes(kv, r2, listing);
@@ -1144,7 +1223,9 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
 // Verify one USDC transfer leg from a wallet transaction receipt. Used by the
 // human wallet checkout, where the buyer sends merchant + fee as two separate
 // transactions (a plain wallet cannot batch ERC-20 transfers).
-async function verifyUsdcTransfer(rpcUrl: string | undefined, txHash: string, to: string, minUnits: bigint): Promise<void> {
+// FAIL CLOSED: the legs payer→`to` in this tx must total EXACTLY `exactUnits`
+// (not merely >=), and the sender must be the proof signer `payer`.
+async function verifyUsdcTransfer(rpcUrl: string | undefined, txHash: string, to: string, exactUnits: bigint, payer: string): Promise<void> {
   const rpc = rpcUrl || 'https://mainnet.base.org';
   let r: any = null;
   for (let i = 0; i < 10; i++) {
@@ -1160,14 +1241,24 @@ async function verifyUsdcTransfer(rpcUrl: string | undefined, txHash: string, to
   }
   if (!r) throw new Error('transaction not found yet (wait for confirmation and retry)');
   if (r.status !== '0x1') throw new Error('transaction failed on-chain');
-  const padded = '0x' + to.toLowerCase().replace(/^0x/, '').padStart(64, '0');
-  const hit = (r.logs ?? []).some((l: any) =>
-    String(l.address ?? '').toLowerCase() === USDC_BASE_MAINNET.toLowerCase() &&
-    String(l.topics?.[0] ?? '').toLowerCase() === ERC20_TRANSFER_TOPIC &&
-    String(l.topics?.[2] ?? '').toLowerCase() === padded &&
-    BigInt(l.data ?? '0x0') >= minUnits
-  );
-  if (!hit) throw new Error('USDC transfer to the expected recipient not found in that transaction');
+  const paddedTo = '0x' + to.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+  const paddedFrom = '0x' + payer.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+  let total = 0n;
+  for (const l of r.logs ?? []) {
+    if (
+      String(l.address ?? '').toLowerCase() === USDC_BASE_MAINNET.toLowerCase() &&
+      String(l.topics?.[0] ?? '').toLowerCase() === ERC20_TRANSFER_TOPIC &&
+      String(l.topics?.[1] ?? '').toLowerCase() === paddedFrom &&
+      String(l.topics?.[2] ?? '').toLowerCase() === paddedTo
+    ) {
+      total += BigInt(l.data ?? '0x0');
+    }
+  }
+  if (total !== exactUnits) {
+    throw new Error(
+      `USDC transfer from payer ${payer} to ${to} must total exactly ${exactUnits} units in that transaction (got ${total})`,
+    );
+  }
 }
 
 function escHtml(s: string): string {
@@ -1604,7 +1695,7 @@ function handleWellKnown(req: Request, env: Env): Response {
           fee: `${feeBps / 100}%`,
           feeTo,
           bazaar: { inputSchema: inputBody },
-          extra: { fee: `${feeBps / 100}%`, feeTo },
+          extra: { fee: `${feeBps / 100}%`, feeTo, name: 'USD Coin', version: '2' },
         },
       ],
       extensions: {

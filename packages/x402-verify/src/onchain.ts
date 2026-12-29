@@ -44,7 +44,15 @@ export async function verifyBuyerTx(opts: VerifyBuyerTxOpts): Promise<{ payer: s
   const feeUnits = (gross * BigInt(feeBps)) / 10_000n;
   const netUnits = gross - feeUnits;
   const client = createPublicClient({ chain: base, transport: http(rpcUrl) });
-  const receipt = await client.getTransactionReceipt({ hash: txHash as Hex }).catch(() => null);
+  // The payer often fetches within a second of the wallet reporting success;
+  // public RPCs can lag a block or two. Poll briefly instead of failing a
+  // payment that has already settled on-chain.
+  let receipt: Awaited<ReturnType<typeof client.getTransactionReceipt>> | null = null;
+  for (let i = 0; i < 10; i++) {
+    receipt = await client.getTransactionReceipt({ hash: txHash as Hex }).catch(() => null);
+    if (receipt) break;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
   if (!receipt) throw new Error('tx not found or not yet mined (retry after confirmation)');
   if (receipt.status !== 'success') throw new Error('tx failed on-chain');
   const legs = receipt.logs.filter(

@@ -10,13 +10,15 @@
 //     Valid → proxy to origin (x-nanotab: settled-onchain). Anything else → 402.
 //     This is the buyer-UserOp path: the buyer submits the batched UserOp
 //     on-chain FIRST, then calls the gateway with the tx hash.
-//  3. With X-Payment WITHOUT txHash → EIP-191 intent fallback (back-compat):
-//     structural checks + signature recovery prove the payer AUTHORIZED the
-//     payment off-chain; gateway proxies with x-nanotab: authorized-logged.
-//  4. Merchant-side settlement via SETTLER_KEY is DEPRECATED now the buyer
-//     pays on-chain directly; kept only as a legacy fallback. When used,
-//     the settler sends TWO transfers: net → merchant, fee → fee recipient.
-//     Fee = NANOTAB_FEE_BPS (default 200 = 2% managed gateway; self-host middleware stays 10 = 0.1%).
+//  3. FAIL CLOSED on everything else (2026-12-29 fix): X-Payment WITHOUT
+//     txHash, a missing/invalid payer (`from`) EIP-191 signature, a tx payer
+//     != proof.from, or a replayed txHash → 402 (settlement_required /
+//     already_settled), NO proxy, NO stats increment. The old
+//     "authorized-logged" path (serve on signature alone) and the
+//     SETTLER_KEY path (gateway pays its own funds on the payer's signature,
+//     and proxied even when settlement threw) are REMOVED — neither is real
+//     settlement. Fee = NANOTAB_FEE_BPS (default 200 = 2% managed gateway;
+//     self-host middleware stays 10 = 0.1%).
 //
 // FEE RECIPIENT: env.FEE_WALLET when set, else NANOTAB_PROTOCOL_WALLET
 // (hardcoded protocol fee recipient — every path (buyer-tx verify,
@@ -28,15 +30,10 @@
 // change needed; one gateway instance per price point.
 
 import {
-  createPublicClient,
-  createWalletClient,
-  http,
   verifyMessage,
   type Address,
   type Hex,
 } from 'viem';
-import { base } from 'viem/chains';
-import { privateKeyToAccount } from 'viem/accounts';
 import {
   NANOTAB_NETWORK_CAIP2,
   PROTOCOL_FEE_BPS,
@@ -44,7 +41,6 @@ import {
   centsToUnits,
   feeRecipientFor,
   paymentMessage,
-  splitFee,
   splitPaymentMessage,
   verifyBuyerTx as verifyBuyerTxShared,
   verifyFeeSplit as verifyFeeSplitShared,
@@ -57,7 +53,7 @@ import {
 declare global {
   interface KVNamespace {
     get(key: string): Promise<string | null>;
-    put(key: string, value: string): Promise<void>;
+    put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void>;
     list(opts?: { prefix?: string }): Promise<{ keys: { name: string }[] }>;
   }
   interface ExecutionContext {
@@ -74,7 +70,9 @@ interface Env {
   NETWORK?: string; // must be "base"
   ASSET?: string; // must be USDC mainnet contract
   FEE_WALLET?: string; // NanoTab fee recipient override (optional; defaults to NANOTAB_PROTOCOL_WALLET)
-  SETTLER_KEY?: string; // settler private key (wrangler secret ONLY) — enables on-chain merchant transfer
+  // SETTLER_KEY REMOVED (2026-12-29): a settler paying its own funds on a
+  // payer's off-chain signature is not settlement. A leftover secret with
+  // this name on the deployed worker is ignored.
   BASE_RPC_URL?: string; // optional custom Base RPC
   NANOTAB_STATS?: KVNamespace; // paid-call counters (wrangler kv namespace create NANOTAB_STATS)
   NANOTAB_JEV_ENABLED?: string; // "1" = opt-in SafeSpend-lite risk scoring (log-only, never blocks)
@@ -143,15 +141,59 @@ function paymentRequiredBody(req: Request, env: Env) {
         fee: `${Number(env.NANOTAB_FEE_BPS ?? '200') / 100}%`,
         feeTo: feeRecipient(env),
         bazaar,
-        extra: { fee: `${Number(env.NANOTAB_FEE_BPS ?? '200') / 100}%`, feeTo: feeRecipient(env) },
+        // EIP-712 USDC name/version so x402 clients can build exact-transfer authorizations.
+        extra: { fee: `${Number(env.NANOTAB_FEE_BPS ?? '200') / 100}%`, feeTo: feeRecipient(env), name: 'USD Coin', version: '2' },
       },
     ],
     extensions: { bazaar: bazaarSchema },
   };
 }
 
+// ASCII-safe JSON for header values (ByteString): escape non-ASCII as
+// \uXXXX so JSON.parse recovers the exact body while headers stay valid.
+function headerJson(v: unknown): string {
+  return JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+// 402 response whose Payment-Required header mirrors the 402 body exactly
+// (x402 discoverability: clients that only read headers still get terms).
+function paymentRequiredResponse(req: Request, env: Env, extra?: { error?: string; code?: string }): Response {
+  const body = {
+    ...paymentRequiredBody(req, env),
+    ...(extra?.error ? { error: extra.error } : {}),
+    ...(extra?.code ? { code: extra.code } : {}),
+  };
+  return Response.json(body, { status: 402, headers: { 'Payment-Required': headerJson(body) } });
+}
+
 function challenge(req: Request, env: Env): Response {
-  return Response.json(paymentRequiredBody(req, env), { status: 402 });
+  return paymentRequiredResponse(req, env);
+}
+
+// --- Tx replay registry (KV NANOTAB_STATS, key `tx:<hash-lc>`) ---
+// One on-chain payment unlocks exactly one proxied call. Checked before
+// serving, written only after verifyBuyerTx succeeds. ~90d TTL. When the
+// KV binding is absent the registry is skipped (stats no-op the same way).
+const TX_REPLAY_TTL_S = 7776000;
+
+async function txAlreadySettled(env: Env, txHash: string): Promise<boolean> {
+  const kv = env.NANOTAB_STATS;
+  if (!kv) return false;
+  try {
+    return !!(await kv.get(`tx:${txHash.toLowerCase()}`));
+  } catch {
+    return false;
+  }
+}
+
+async function markTxSettled(env: Env, txHash: string, payer: string): Promise<void> {
+  const kv = env.NANOTAB_STATS;
+  if (!kv) return;
+  await kv.put(
+    `tx:${txHash.toLowerCase()}`,
+    JSON.stringify({ payer, merchant: env.MERCHANT_WALLET, ts: new Date().toISOString() }),
+    { expirationTtl: TX_REPLAY_TTL_S },
+  );
 }
 
 function serveWellKnown(req: Request, env: Env): Response {
@@ -239,55 +281,10 @@ async function verifySignature(proof: PaymentProof): Promise<Address> {
   return proof.from as Address;
 }
 
-// centsToUnits / splitFee / verifyBuyerTx / ERC20_TRANSFER_TOPIC / topicToAddress:
+// centsToUnits / verifyBuyerTx / ERC20_TRANSFER_TOPIC / topicToAddress:
 // imported from @nanotab/x402-verify (see thin adapters above).
-/**
- * On-chain settlement (legacy SETTLER_KEY path): settler sends TWO USDC
- * transfers on Base — net → MERCHANT_WALLET, fee → protocol wallet.
- * Both legs always sent (feeUnits may be 0n only if price rounds to zero).
- * Returns tx hashes.
- */
-const ERC20_ABI_SETTLE = [
-  {
-    name: 'transfer',
-    type: 'function',
-    stateMutability: 'nonpayable',
-    inputs: [
-      { name: 'to', type: 'address' },
-      { name: 'amount', type: 'uint256' },
-    ],
-    outputs: [{ name: '', type: 'bool' }],
-  },
-] as const;
-async function settleOnChain(env: Env, amountCents: string): Promise<{ txHash: string; feeTxHash: string | null; net: string; fee: string; feeTo: string }> {
-  const feeBps = Number(env.NANOTAB_FEE_BPS ?? '200');
-  const { feeUnits, netUnits } = splitFee(amountCents, feeBps);
-  const feeTo = feeRecipient(env);
-  const account = privateKeyToAccount(env.SETTLER_KEY as `0x${string}`);
-  const rpc = env.BASE_RPC_URL ?? 'https://mainnet.base.org';
-  void createPublicClient;
-  const wallet = createWalletClient({ account, chain: base, transport: http(rpc) });
-  const txHash = await wallet.writeContract({
-    address: USDC_BASE_MAINNET as Address,
-    abi: ERC20_ABI_SETTLE,
-    functionName: 'transfer',
-    args: [env.MERCHANT_WALLET as Address, netUnits],
-    account,
-    chain: base,
-  });
-  let feeTxHash: string | null = null;
-  if (feeUnits > 0n) {
-    feeTxHash = await wallet.writeContract({
-      address: USDC_BASE_MAINNET as Address,
-      abi: ERC20_ABI_SETTLE,
-      functionName: 'transfer',
-      args: [feeTo as Address, feeUnits],
-      account,
-      chain: base,
-    });
-  }
-  return { txHash, feeTxHash, net: netUnits.toString(), fee: feeUnits.toString(), feeTo };
-}
+// (SETTLER_KEY on-chain settlement REMOVED 2026-12-29 — see header. The
+// only settlement path left is the buyer-paid txHash verified above.)
 
 // --- SafeSpend-lite: Jev risk gate (opt-in, log-only, NEVER blocks) ---
 // When env.NANOTAB_JEV_ENABLED === "1" and TYPESAFE_API_KEY is set, every
@@ -313,7 +310,7 @@ async function jevRiskScore(env: Env, opts: {
     amount_usdc: opts.amountUsdc,
     merchant: opts.merchant,
     payer: opts.payer,
-    auth_path: opts.authPath, // "buyer-tx" | "settler" | "authorized-logged"
+    auth_path: opts.authPath, // "buyer-tx" (only path left — see header)
     buyer_history: 'lite-mode: no per-payer history yet (stateless gateway); treat first-seen payers as new',
     time_utc: new Date().toISOString(),
   };
@@ -457,8 +454,6 @@ export default {
         { status: 500 }
       );
     }
-    const feeBps = Number(env.NANOTAB_FEE_BPS ?? '200');
-
     if (req.method === 'OPTIONS') {
       return new Response(null, {
         status: 204,
@@ -481,64 +476,76 @@ export default {
       proof = verifyPayment(header, env.MERCHANT_WALLET, env.PRICE_USD_CENTS);
       // Atomic split enforcement: fee leg present + exact BEFORE signature.
       ({ feeUnits, netUnits, feeTo } = verifyFeeSplit(proof, env.PRICE_USD_CENTS, env));
-      if (proof.from) {
-        // Split-committed message (split is mandatory on every paid call).
-        const msg = proof.split?.feeTo
-          ? splitPaymentMessage({
-              to: proof.to, amount: proof.amount, asset: proof.asset,
-              feeTo: proof.split.feeTo, feeAmount: proof.split.feeAmount,
-              merchantAmount: proof.split.merchantAmount,
-            })
-          : paymentMessage({ to: proof.to, amount: proof.amount, asset: proof.asset });
-        const ok = await verifyMessage({
-          address: proof.from as Address,
-          message: msg,
-          signature: proof.signature as Hex,
-        });
-        if (!ok) throw new Error('invalid payment signature');
+      // FAIL CLOSED: payer identity + EIP-191 signature are mandatory.
+      // (Previously a missing `from` skipped the signature check entirely.)
+      if (!proof.from || !/^0x[0-9a-fA-F]{40}$/.test(proof.from)) {
+        throw new Error('payment proof missing payer (from)');
       }
+      // Split-committed message (split is mandatory on every paid call).
+      const msg = proof.split?.feeTo
+        ? splitPaymentMessage({
+            to: proof.to, amount: proof.amount, asset: proof.asset,
+            feeTo: proof.split.feeTo, feeAmount: proof.split.feeAmount,
+            merchantAmount: proof.split.merchantAmount,
+          })
+        : paymentMessage({ to: proof.to, amount: proof.amount, asset: proof.asset });
+      const ok = await verifyMessage({
+        address: proof.from as Address,
+        message: msg,
+        signature: proof.signature as Hex,
+      });
+      if (!ok) throw new Error('invalid payment signature');
     } catch (e) {
-      return Response.json({ error: (e as Error).message }, { status: 402 });
+      return paymentRequiredResponse(req, env, { error: (e as Error).message });
     }
 
-    // Buyer-UserOp path: txHash present → confirm receipt on-chain FIRST.
+    // FAIL CLOSED: proxy ONLY after verified on-chain settlement. A
+    // signed-only proof proves intent, not payment — no settler fallback,
+    // no authorized-logged serving (both removed 2026-12-29).
+    if (!proof.txHash) {
+      return paymentRequiredResponse(req, env, {
+        error:
+          'settlement_required: submit the on-chain USDC payment first, then retry with txHash; ' +
+          'signed-only proofs no longer unlock proxied calls',
+        code: 'settlement_required',
+      });
+    }
+    if (await txAlreadySettled(env, proof.txHash)) {
+      return paymentRequiredResponse(req, env, {
+        error: `already_settled: transaction ${proof.txHash} already unlocked a call (one payment = one call)`,
+        code: 'already_settled',
+      });
+    }
+
     const gross = Number(env.PRICE_USD_CENTS) / 100;
-    const fee = (gross * feeBps) / 10_000;
     let settleNote: string;
-    let nanotabHeader: string;
-    if (proof.txHash) {
-      try {
-        const v = await verifyBuyerTx(env, proof.txHash, env.PRICE_USD_CENTS);
-        settleNote = `buyer UserOp ${proof.txHash} confirmed on-chain (net ${netUnits} → ${env.MERCHANT_WALLET}, fee ${feeUnits} → ${feeTo}, payer ${v.payer})`;
-        nanotabHeader = 'settled-onchain';
-        console.log(`[nanotab-gw] settled $${gross.toFixed(2)}: ${settleNote}`);
-      } catch (e) {
-        return Response.json({ error: (e as Error).message }, { status: 402 });
+    try {
+      const v = await verifyBuyerTx(env, proof.txHash, env.PRICE_USD_CENTS);
+      if (v.payer.toLowerCase() !== (proof.from as string).toLowerCase()) {
+        throw new Error('transaction payer does not match proof.from');
       }
-    } else if (env.SETTLER_KEY) {
-      try {
-        const s = await settleOnChain(env, env.PRICE_USD_CENTS);
-        settleNote = `on-chain merchant transfer ${s.txHash} (net ${s.net} units; fee ${s.fee} units → ${s.feeTo}${s.feeTxHash ? ` in ${s.feeTxHash}` : ' (fee rounds to zero)'})`;
-        console.log(`[nanotab-gw] settled $${gross.toFixed(2)} → ${env.MERCHANT_WALLET}: ${settleNote}`);
-      } catch (e) {
-        settleNote = `on-chain settlement FAILED (${(e as Error).message}); fee accounting logged, merchant settle retry required`;
-        console.log(`[nanotab-gw] SETTLE-FAIL $${gross.toFixed(2)} → ${env.MERCHANT_WALLET}: ${(e as Error).message}`);
-      }
-    } else {
-      settleNote = `fee accounting logged (no SETTLER_KEY: merchant net ${netUnits} units to ${env.MERCHANT_WALLET}, fee ${feeUnits} units @${feeBps}bps to ${feeTo}; payer-authorized off-chain, payer submits on-chain transfer)`;
-      console.log(
-        `[nanotab-gw] authorized $${gross.toFixed(2)} → ${env.MERCHANT_WALLET} (fee ${(feeBps / 100).toFixed(2)}% $${fee.toFixed(4)}, net $${(gross - fee).toFixed(4)}, sig ${proof.signature.slice(0, 18)}… from ${proof.from ?? 'unknown'}) [${settleNote}]`
-      );
+      settleNote = `buyer UserOp ${proof.txHash} confirmed on-chain (net ${netUnits} -> ${env.MERCHANT_WALLET}, fee ${feeUnits} -> ${feeTo}, payer ${v.payer})`;
+      console.log(`[nanotab-gw] settled $${gross.toFixed(2)}: ${settleNote}`);
+    } catch (e) {
+      return paymentRequiredResponse(req, env, { error: (e as Error).message });
     }
 
-    // Paid verification succeeded → log stats (fire-and-forget, non-blocking).
+    // Verified on-chain → burn the tx hash in the replay registry BEFORE
+    // proxying or counting (one payment = one call).
+    try {
+      await markTxSettled(env, proof.txHash, proof.from as string);
+    } catch (e) {
+      console.log(`[nanotab-gw] replay-registry write failed (non-fatal): ${(e as Error).message}`);
+    }
+
+    // Verified settlement → log stats (fire-and-forget, non-blocking).
     recordPaidCall(ctx, env, centsToUnits(env.PRICE_USD_CENTS));
 
     // SafeSpend-lite risk gate (opt-in; log-only, NEVER blocks the paid call).
     let riskScoreHeader = 'off';
     let riskFlagHeader = '0';
     if (env.NANOTAB_JEV_ENABLED === '1') {
-      const authPath = proof.txHash ? 'buyer-tx' : env.SETTLER_KEY ? 'settler' : 'authorized-logged';
+      const authPath = 'buyer-tx'; // only remaining path: verified on-chain above
       const verdict = await jevRiskScore(env, {
         amountUsdc: Number(env.PRICE_USD_CENTS) / 100,
         merchant: env.MERCHANT_WALLET,
@@ -567,7 +574,7 @@ export default {
     const proxied = await fetch(target.toString(), init);
     const out = new Headers(proxied.headers);
     out.set('access-control-allow-origin', '*');
-    out.set('x-nanotab', proof.txHash ? nanotabHeader! : env.SETTLER_KEY ? 'settled-onchain' : 'authorized-logged');
+    out.set('x-nanotab', 'settled-onchain');
     out.set('x-nanotab-settle', settleNote);
     if (env.NANOTAB_JEV_ENABLED === '1') {
       out.set('x-risk-score', riskScoreHeader);
