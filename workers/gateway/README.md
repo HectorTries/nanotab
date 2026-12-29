@@ -7,8 +7,8 @@ Paywalls **any** origin API with x402-style 402s. Zero code changes on the merch
 1. No `X-Payment` → **402** with payment spec (`x402Version`, `accepts[{scheme: exact, network: base, maxAmountRequired, resource, payTo, asset: USDC_BASE, fee}]`).
 2. Agent signs (viem EIP-191, key from `NANOTAB_WALLET_KEY`) and retries with `X-Payment: base64({amount, to, asset, network, signature, from, split?})` — `split = {feeTo, feeAmount, merchantAmount}` (USDC base units) is **required when `FEE_WALLET` is set**.
 3. Worker verifies structurally (amount ≥ price, `to` == `MERCHANT_WALLET`, USDC-on-Base) **plus the atomic fee split** (`feeTo` == `FEE_WALLET`, fee == floor(gross·bps/10_000), net == gross − fee) **plus EIP-191 signature recovery** over the split-committed message. Underpay / wrong-asset / wrong-network / bad-sig / missing-or-wrong-fee-leg → 402.
-4. Settlement: if `SETTLER_KEY` secret is set → on-chain `USDC.transfer(MERCHANT_WALLET, gross − fee)` on Base, tx hash in `x-nanotab-settle` header. Otherwise payer authorization is verified + logged (`x-nanotab: authorized-logged`), payer submits the transfer. Fee (default 10 bps) logged per call → `FEE_WALLET` or fee-ledger.
-5. Proxies to `ORIGIN_URL`.
+4. Settlement (fail closed): the buyer pays on-chain first and retries with `txHash` in the proof. The worker verifies the receipt's exact split legs (net → merchant, fee → fee wallet) from the payer before proxying. Signed-only proofs (no `txHash`) → `402 settlement_required`. No settler — the old `SETTLER_KEY` / `authorized-logged` modes are removed. Fee: 2% managed gateway (self-host middleware 0.1%), taken atomically in the buyer's batch.
+5. Proxies to `ORIGIN_URL` first; only a successful delivery (status < 400) burns the tx hash in the replay registry and increments stats (`x-nanotab: settled-onchain`, tx hash in `x-nanotab-settle`). Origin errors return the error/502 with `delivered=false` and leave the tx retryable. Replay → `402 already_settled` (one payment = one call).
 
 ## Config
 
@@ -21,7 +21,6 @@ Paywalls **any** origin API with x402-style 402s. Zero code changes on the merch
 | `FEE_WALLET` | `0x…` | optional override — `wrangler secret put FEE_WALLET`. Unset = hardcoded protocol wallet `0xc47b6d6a4137373ab169aeeedb95971d4939ef0b`. The atomic split is enforced on EVERY paid call (missing/wrong fee leg → 402) |
 
 > 2% managed-gateway fee to NanoTab on every paid call, non-optional (self-host middleware: 0.1%).
-| `SETTLER_KEY` | hex key, never commit | secret (optional, enables on-chain transfer) |
 | `BASE_RPC_URL` | Base RPC | vars (optional) |
 
 `NETWORK`/`ASSET` are pinned to `base` / USDC mainnet contract in code.

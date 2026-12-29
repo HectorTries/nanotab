@@ -68,6 +68,11 @@ const rpcStub = createServer((req, res) => {
 let originHits = 0;
 const origin = createServer((req, res) => {
   originHits++;
+  if (req.url.includes('missing')) {
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'not found', path: req.url }));
+    return;
+  }
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ ok: true, path: req.url }));
 });
@@ -80,7 +85,7 @@ const signature = await buyer.signMessage({
   message: splitPaymentMessage({ to: MERCHANT, amount: PRICE_CENTS, asset: USDC_BASE_MAINNET, feeTo: FEE_TO, feeAmount: split.feeAmount, merchantAmount: split.merchantAmount }),
 });
 const baseProof = { amount: PRICE_CENTS, to: MERCHANT, asset: USDC_BASE_MAINNET, network: 'base', signature, from: buyer.address, split };
-const pay = (proof) => fetch(`${GW}/hello`, {
+const pay = (proof, path = '/hello') => fetch(`${GW}${path}`, {
   headers: { 'X-Payment': Buffer.from(JSON.stringify(proof)).toString('base64') },
 });
 // Cache-bust /stats (gateway caches /stats responses for 60s by URL).
@@ -129,18 +134,25 @@ try {
     transferLog(h, buyer.address, FEE_TO, FEE),
   ]));
   const settled = { ...baseProof, txHash: h };
+  // 4a. Settled proof to origin 404 → 404 proxied, stats unchanged, tx NOT burned (retryable).
+  r = await pay(settled, '/missing');
+  body = await r.text();
+  check('settled→404 origin → 404 proxied, delivered=false', r.status === 404 && r.headers.get('x-nanotab') === 'delivered=false', `status=${r.status} body=${body.slice(0, 120)}`);
+  check('settled→404 → origin hit once', originHits === 1);
+  check('settled→404 → stats unchanged (not counted)', await expectStats(s0, 'after settled→404'));
+  // 4b. Same tx to 200 path → 200, stats+1 (proves tx was not burned on 404).
   r = await pay(settled);
   body = await r.text();
-  check('settled → 200 proxied origin body', r.status === 200 && body.includes('"ok":true'), `status=${r.status} body=${body.slice(0, 120)}`);
+  check('settled retry→200 proxied origin body', r.status === 200 && body.includes('"ok":true'), `status=${r.status} body=${body.slice(0, 120)}`);
   check('settled → x-nanotab settled-onchain', r.headers.get('x-nanotab') === 'settled-onchain');
-  check('settled → origin hit once', originHits === 1);
+  check('settled → origin hit twice (404+200)', originHits === 2);
   check('settled → stats +1 (KV persists)', await expectStats(s0 + 1, 'after settled'));
 
   // 5. Replay → 402 already_settled, no second proxy, no double count.
   r = await pay(settled);
   body = await r.text();
   check('replay → 402 already_settled', r.status === 402 && body.includes('already_settled'), `status=${r.status} body=${body.slice(0, 140)}`);
-  check('replay → origin still hit once', originHits === 1);
+  check('replay → origin still hit twice', originHits === 2);
   check('replay → stats unchanged', await expectStats(s0 + 1, 'after replay'));
 } catch (e) {
   check('integration run completed', false, e.message);

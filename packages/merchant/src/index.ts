@@ -194,6 +194,19 @@ export function nanotabCharge(opts: ChargeOptions) {
   const amountCents = usdToCents(opts.price);
   const rpcUrl = opts.rpcUrl ?? 'https://mainnet.base.org';
   const feeWallet = opts.feeWallet ?? NANOTAB_PROTOCOL_WALLET;
+  // In-process replay registry (per nanotabCharge instance): one verified tx
+  // unlocks one call. FIFO-evicted at ~10k entries. NOTE: cleared on process
+  // restart — durable multi-instance deployments need an external store.
+  const settledTxs = new Set<string>();
+  const SETTLED_CAP = 10_000;
+  const burnTx = (key: string) => {
+    settledTxs.add(key.toLowerCase());
+    while (settledTxs.size > SETTLED_CAP) {
+      const oldest = settledTxs.values().next().value;
+      if (oldest === undefined) break;
+      settledTxs.delete(oldest);
+    }
+  };
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const header = req.header('X-Payment');
@@ -230,6 +243,16 @@ export function nanotabCharge(opts: ChargeOptions) {
     try {
       proof = verifyMockPayment(header, { to: opts.wallet, amountCents });
       await verifyOnchainSettlement(rpcUrl, proof, { merchant: opts.wallet, feeWallet, amountCents });
+      // Replay check AFTER receipt verify: any already-burned settlement hash → 402.
+      const keys = [proof.txHash, proof.feeTxHash, proof.userOpHash].filter((k): k is string => !!k).map((k) => k.toLowerCase());
+      const replayed = keys.find((k) => settledTxs.has(k));
+      if (replayed) {
+        const err = new Error(`already_settled: transaction ${replayed} already unlocked a call (one payment = one call)`);
+        res.setHeader('Payment-Required', headerJson({ error: err.message, code: 'already_settled' }));
+        res.status(402).json({ error: err.message, code: 'already_settled' });
+        return;
+      }
+      for (const k of keys) burnTx(k);
     } catch (e) {
       const err = e as Error;
       const body = {

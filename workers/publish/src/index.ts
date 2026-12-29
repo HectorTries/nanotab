@@ -1155,16 +1155,17 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
     }
   }
 
-  // Verified on-chain → burn the tx hash(es) in the replay registry BEFORE
-  // serving content or incrementing counters (one payment = one unlock).
+  // Resolve bytes BEFORE burn/count: missing bytes → 500 with no burn/count,
+  // so the paid tx stays retryable once the object is restored.
+  const obj = isDemo ? { body: new Blob([DEMO_BODY], { type: listing.mime }).stream() } : await getBytes(kv, r2, listing);
+  if (!obj) throw new HttpErr(500, 'listing bytes missing (inconsistent state)');
+
+  // Verified on-chain + bytes present → burn the tx hash(es) (one payment = one unlock).
   try {
     for (const h of settledHashes) await markTxSettled(kv, h, slug, proof.from as string);
   } catch (e) {
     console.log(`[nanotab-publish] replay-registry write failed (non-fatal): ${(e as Error).message}`);
   }
-
-  const obj = isDemo ? { body: new Blob([DEMO_BODY], { type: listing.mime }).stream() } : await getBytes(kv, r2, listing);
-  if (!obj) throw new HttpErr(500, 'listing bytes missing (inconsistent state)');
 
   // Paid-call accounting: per-listing paid_calls + listing:<slug> counter.
   const p = (async () => {

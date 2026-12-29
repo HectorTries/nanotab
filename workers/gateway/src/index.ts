@@ -530,17 +530,6 @@ export default {
       return paymentRequiredResponse(req, env, { error: (e as Error).message });
     }
 
-    // Verified on-chain → burn the tx hash in the replay registry BEFORE
-    // proxying or counting (one payment = one call).
-    try {
-      await markTxSettled(env, proof.txHash, proof.from as string);
-    } catch (e) {
-      console.log(`[nanotab-gw] replay-registry write failed (non-fatal): ${(e as Error).message}`);
-    }
-
-    // Verified settlement → log stats (fire-and-forget, non-blocking).
-    recordPaidCall(ctx, env, centsToUnits(env.PRICE_USD_CENTS));
-
     // SafeSpend-lite risk gate (opt-in; log-only, NEVER blocks the paid call).
     let riskScoreHeader = 'off';
     let riskFlagHeader = '0';
@@ -571,7 +560,27 @@ export default {
       req.method === 'GET' || req.method === 'HEAD'
         ? { method: req.method, headers: fwd }
         : { method: req.method, headers: fwd, body: await req.arrayBuffer(), redirect: 'manual' };
-    const proxied = await fetch(target.toString(), init);
+    // Fetch origin FIRST: only burn/count after successful delivery (<400),
+    // so origin failures leave the tx retryable (delivered=false).
+    let proxied: Response;
+    try {
+      proxied = await fetch(target.toString(), init);
+    } catch (e) {
+      console.log(`[nanotab-gw] delivered=false origin fetch failed tx=${proof.txHash}: ${(e as Error).message}`);
+      return new Response('Bad Gateway: origin fetch failed', { status: 502, headers: { 'x-nanotab': 'delivered=false' } });
+    }
+    if (proxied.status >= 400) {
+      console.log(`[nanotab-gw] delivered=false origin status=${proxied.status} tx=${proof.txHash} (not burned, retryable)`);
+      const errHeaders = new Headers(proxied.headers);
+      errHeaders.set('x-nanotab', 'delivered=false');
+      return new Response(proxied.body, { status: proxied.status, headers: errHeaders });
+    }
+    try {
+      await markTxSettled(env, proof.txHash, proof.from as string);
+    } catch (e) {
+      console.log(`[nanotab-gw] replay-registry write failed (non-fatal): ${(e as Error).message}`);
+    }
+    recordPaidCall(ctx, env, centsToUnits(env.PRICE_USD_CENTS));
     const out = new Headers(proxied.headers);
     out.set('access-control-allow-origin', '*');
     out.set('x-nanotab', 'settled-onchain');

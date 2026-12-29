@@ -1,7 +1,7 @@
 {
   "name": "@nanotab/mcp-server",
-  "version": "0.1.1",
-  "description": "NanoTab MCP server — pay-per-fetch web content via USDC on Base (x402)",
+  "version": "0.1.2",
+  "description": "NanoTab MCP server \u2014 pay-per-fetch web content via USDC on Base (x402)",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -30,7 +30,7 @@
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.17.0",
-    "@nanotab/agent-sdk": "^0.1.5",
+    "@nanotab/agent-sdk": "^0.1.6",
     "express": "^4.22.3",
     "zod": "^4.6.7"
   },

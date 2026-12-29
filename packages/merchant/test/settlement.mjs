@@ -83,6 +83,11 @@ try {
   ({ res, nextCalled } = await invoke(mw, proof({ txHash: H1, feeTxHash: H2 })));
   check('settled two-tx → next()', nextCalled && res.code === null, JSON.stringify(res.body)?.slice(0, 120));
 
+  // Replay same settled proof → 402 already_settled, no next (in-process burn).
+  ({ res, nextCalled } = await invoke(mw, proof({ txHash: H1, feeTxHash: H2 })));
+  check('replay settled → 402 already_settled, no next',
+    res.code === 402 && res.body.code === 'already_settled' && !nextCalled, JSON.stringify(res.body)?.slice(0, 140));
+
   // Legs from a different sender than proof.from → 402, no next.
   ({ res, nextCalled } = await invoke(mw, proof({ txHash: H3, feeTxHash: H4 })));
   check('wrong-sender legs → 402, no next', res.code === 402 && !nextCalled, JSON.stringify(res.body).slice(0, 140));

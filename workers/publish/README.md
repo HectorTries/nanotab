@@ -104,9 +104,13 @@ APIs:
   User-Agent → 402 (same body shape as the gateway, per-listing
   `payTo`/`amount`); unpaid browser or discovery crawler (Googlebot,
   Bingbot, OAI-SearchBot, GPTBot, PerplexityBot, ClaudeBot) → 200 teaser
-  with the free abstract (never 402, never the paid body). Buyer-tx
-  verify only — **no settler** on publish; without `txHash` the
-  authorized-logged fallback applies (same as gateway). Paid `text/html`
+  with the free abstract (never 402, never the paid body). Fail closed:
+  the buyer pays on-chain first and retries with `txHash`; the worker
+  verifies the receipt's exact split legs before serving bytes. Without
+  `txHash` → `402 settlement_required` (no settler, no authorized-logged
+  fallback). One payment = one unlock — settled hashes replay as
+  `402 already_settled`, and missing listing bytes return 500 without
+  burning/counting so the tx stays retryable. Paid `text/html`
   serves as `attachment` with sandboxed CSP (stored-XSS guard). Every
   listing stores a free `abstract` (derived at publish; legacy records
   backfill on first public read).

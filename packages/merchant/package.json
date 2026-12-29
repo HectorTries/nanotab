@@ -1,7 +1,11 @@
 {
   "name": "@nanotab/merchant",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "NanoTab merchant middleware — x402-style 402 charges with 0.1% self-host fee and on-chain receipt verification (fail closed)",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {

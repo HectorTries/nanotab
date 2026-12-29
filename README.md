@@ -9,9 +9,10 @@ Agent-side wallet + merchant middleware + Cloudflare gateway for x402-style HTTP
 
 ## Packages
 
-- `packages/agent-sdk` — `nanotabFetch(url)`: handles 402 → policy check → **real-sign** (key from `NANOTAB_WALLET_KEY`) → retry with `X-Payment`. Spend logging to `nanotab-spend.log`.
-- `packages/merchant` — `nanotabCharge({ price, wallet })` Express middleware: 402 with x402 spec (network `base`, USDC mainnet contract), structural verify, settlement accounting log.
-- `workers/gateway` — Cloudflare worker: 402 challenge + full verify (structural + EIP-191 recovery) + optional on-chain settlement, proxies to `ORIGIN_URL`.
+- `packages/agent-sdk` — `nanotabFetch(url)`: handles 402 → policy check → on-chain USDC payment (paymaster UserOp or wallet transfers) → retry with `X-Payment` carrying `txHash`. Spend logging to `nanotab-spend.log`.
+- `packages/merchant` — `nanotabCharge({ price, wallet })` Express middleware: 402 with x402 spec (network `base`, USDC mainnet contract), structural verify + on-chain receipt verification (fail closed), in-process replay guard.
+- `packages/x402-verify` — **internal/private** shared verification helpers (`private: true`, not published to npm; workers import by relative path).
+- `workers/gateway` — Cloudflare worker: 402 challenge + full verify (structural + EIP-191 recovery) + on-chain receipt verification, proxies to `ORIGIN_URL`.
 - `demo/` — `keyword-api.js` ($0.02/call SEO API) + `agent-buys.js`.
 
 ## Quickstart
@@ -86,8 +87,16 @@ Required config (`wrangler.toml` `[vars]` or secrets):
 2. SDK side: pass `feeWallet` to `buildPaymasterUserOp()` or set `NANOTAB_FEE_WALLET` / `FEE_WALLET` env — `resolveFeeWallet()` picks explicit arg > `NANOTAB_FEE_WALLET` > `FEE_WALLET`.
 3. The buyer UserOp then batches `[transfer(merchant, net), transfer(FEE_WALLET, fee)]` atomically — fee = 200 bps (2%) managed default, override via `feeBps` / `NANOTAB_FEE_BPS` (self-host: `10` = 0.1%).
 4. The payer also signs the split legs (`…|feeTo=…|fee=…|net=…` appended to the canonical message); the gateway re-checks recipient + exact amounts and rejects (402) if the fee leg is missing, mis-addressed, or short.
-| `SETTLER_KEY` | secret (optional) | settler private key — enables on-chain merchant transfer per call; **NEVER commit** |
 | `BASE_RPC_URL` | vars (optional) | defaults to `https://mainnet.base.org` |
+
+**Settlement is fail closed (since 2026-12-29):** the buyer pays on-chain
+first and retries with `txHash`; the gateway/publish workers and the merchant
+middleware verify the on-chain receipt before serving anything. Signed-only
+proofs (signature but no `txHash`) get `402 settlement_required` — the old
+`SETTLER_KEY` settler and `authorized-logged` serving modes are removed.
+One payment = one call: a settled `txHash` replays as `402 already_settled`.
+Fees: **2% hosted gateway** / **0.1% self-host merchant middleware**, taken
+atomically in the buyer's transfer batch.
 
 ## Settlement model: paymaster-sponsored by default
 
@@ -107,10 +116,12 @@ USDC transfer executes on Base ──▶ merchant gets USDC minus the NanoTab fe
    Circle's EntryPoint-v0.8 TokenPaymaster
    (`0x0578cFB241215b77442a541325d6A4E6dFE700Ec` on Base). The agent needs
    only USDC — zero ETH. Requires a 4337 smart account + bundler at submit time.
-2. **Fallback (settler flow):** the EIP-191 intent signature
-   (`signPayment`) is kept on every UserOp and verified by the gateway as
-   today. When `SETTLER_KEY` is set, the gateway submits the on-chain
-   merchant transfer per call and logs the tx hash (`x-nanotab-settle`).
+2. **Fail-closed verification:** the EIP-191 intent signature (`signPayment`)
+   is verified by the gateway, and the gateway additionally verifies the
+   buyer's on-chain receipt (exact split legs from the payer) before
+   proxying. Signed-only proofs get `402 settlement_required`; the settled
+   tx hash is burned after successful delivery (`x-nanotab-settle` header),
+   so one payment unlocks exactly one call.
 3. **Fee handling (ATOMIC):** `buildPaymasterUserOp()` now emits
    `executeBatch` calldata with both legs —
    `[transfer(merchant, net), transfer(FEE_WALLET, fee)]` — submitted as
@@ -121,16 +132,16 @@ USDC transfer executes on Base ──▶ merchant gets USDC minus the NanoTab fe
    without invalidating the signature. Rejects with 402 if the fee leg
    is missing/wrong. Fee < 1 base unit reverts at build time (dust guard).
 
-Footnote: the legacy settler path still needs a little ETH on the *settler*
-key only. The agent wallet and merchant never need ETH under either path
-once the paymaster route is live end-to-end.
+Footnote: no settler key exists anymore — the buyer always pays on-chain
+themselves (paymaster UserOp or wallet transfers), and merchants never need
+ETH.
 
-## Settlement model (legacy detail)
+## Settlement model (fail closed)
 
 1. **Authorization (always on):** payer signs the canonical message; gateway recovers signer via EIP-191 and enforces amount/asset/merchant. Tampered sigs, underpays, wrong asset/network → 402.
-2. **On-chain merchant transfer (when `SETTLER_KEY` set):** gateway submits `USDC.transfer(MERCHANT_WALLET, gross − fee)` on Base and logs the tx hash (`x-nanotab-settle` response header). One transfer per call keeps gas simple.
-3. **Fee handling:** the fee (2% managed / 0.1% self-host) is computed in USDC base units per call and logged (`fee → FEE_WALLET` when set, else fee-ledger for batch sweep by ops). No dust transfers per call.
-4. **Without `SETTLER_KEY`:** payer authorization is verified + logged with the merchant-net/fee split; the payer submits the on-chain USDC transfer themselves. Response header `x-nanotab: authorized-logged` vs `settled-onchain` makes the mode explicit.
+2. **Buyer pays on-chain first:** the payer submits the USDC transfer(s) (net → merchant, fee → fee wallet; 2% hosted / 0.1% self-host) and retries with `txHash` in the proof. The gateway verifies the receipt's exact split legs from the payer before proxying.
+3. **Fee handling:** the fee is taken atomically in the buyer's batch (`fee → FEE_WALLET`); no dust transfers per call, no settler.
+4. **Signed-only proofs never unlock content:** no `txHash` → `402 settlement_required`. After successful delivery the tx hash is burned (`x-nanotab: settled-onchain`); a replay gets `402 already_settled`. Origin errors (status ≥ 400 or fetch failure) return the error/502 without burning or counting, so the same tx stays retryable.
 
 ## Test with real money (small amounts)
 
@@ -143,6 +154,6 @@ once the paymaster route is live end-to-end.
 ## What still needs Hector
 
 - **Real `MERCHANT_WALLET`** via `wrangler secret put MERCHANT_WALLET` (repo placeholder is not a real address).
-- **Funded wallets:** payer USDC on Base; settler ETH (gas) + USDC float if `SETTLER_KEY` mode is wanted.
+- **Funded wallets:** payer USDC on Base only (gas comes from USDC via the paymaster; no settler float).
 - **`FEE_WALLET`** address for fee collection (else batch-swept from ledger).
 - First real-money E2E on mainnet (staged: Sepolia key-gen flow works; mainnet transfer tested with unfunded throwaway sigs only — no funds moved yet).
