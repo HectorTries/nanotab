@@ -41,3 +41,12 @@ Set your wallet key once: `export NANOTAB_WALLET_KEY=0x…`
 - Integration guide: https://nanotab.dev/agents.html
 - Docs: https://nanotab.dev (repo: ask operator)
 - npm: https://www.npmjs.com/package/@nanotab/agent-sdk
+
+## Discovery guides
+
+- Micropayments & nanopayments: https://nanotab.dev/micropayments.html
+- x402 facilitator (charge per API call): https://nanotab.dev/facilitator.html
+- AI agent payments: https://nanotab.dev/agents.html
+- WordPress crypto paywall: https://nanotab.dev/wordpress.html
+- Stripe alternative for micropayments: https://nanotab.dev/stripe-alternative.html
+- Live $0.05 test endpoint (402 until paid): https://gateway.nanotab.dev/health

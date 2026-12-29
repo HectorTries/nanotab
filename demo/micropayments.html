@@ -11,10 +11,10 @@ gtag("config", "G-0THZ48CWKF");
 </script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Micropayments for APIs: Charge Per Call at 0.1% (USDC, x402) | NanoTab</title>
+<title>Micropayments &amp; Nanopayments for APIs: Charge Per Call in USDC (x402) | NanoTab</title>
 <meta property="og:image" content="https://nanotab.dev/pins/micropayments.png">
 <link rel="canonical" href="https://nanotab.dev/micropayments.html">
-<meta name="description" content="Micropayments for APIs via HTTP 402: charge per call from 1¢ at 0.1% self-host (2% managed). USDC on Base, zero gas. Setup guide + code.">
+<meta name="description" content="Micropayments and nanopayments for APIs via HTTP 402: charge per call from 1¢ in USDC on Base — 0.1% self-host, 2% hosted. How x402 pricing works, fees, and a live $0.05 test call.">
 <style>
 :root{--bg:#0a0d14;--fg:#f2f5f9;--mut:#9aa7b8;--acc:#5df2b8;--line:#1c2330;--card:#111623}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,-apple-system,sans-serif;line-height:1.6}
@@ -82,17 +82,30 @@ footer a{color:var(--mut)}
 <li><b>Machine-readable:</b> <a href="/llms.txt" style="color:var(--acc)">llms.txt</a> · SDK: <code>@nanotab/agent-sdk</code> · Gateway: <code>gateway.nanotab.dev</code></li>
 </ul>
 
+<h2>Micropayments vs nanopayments: naming the size</h2>
+<p>"Micropayment" and "nanopayment" describe the same idea at different scales. A micropayment is usually a charge of a few cents. A nanopayment typically means a fraction of a cent — a price that only makes sense when a machine, not a person, is doing the buying. AI agents are exactly those buyers: an agent that needs one weather lookup, one search result, or one document conversion should pay for that call, not subscribe to a monthly plan sized for a company.</p>
+<p>Card rails cannot reach these prices. A typical card fee of 2.9% plus a fixed 30¢ means any charge under about a dollar loses money for the seller before hosting costs. Stablecoins on a low-fee network such as Base remove the fixed fee: transferring USDC costs a fraction of a cent, and with a sponsored-gas wallet the buyer does not even need to hold ETH. The x402 protocol then makes the price machine-readable — the server answers <code>402 Payment Required</code> with the amount, the seller's wallet, and the USDC asset, and the buyer retries with payment attached.</p>
+<p>One honest limit: NanoTab currently quotes whole cents, with a 1¢ minimum. If your use case needs true sub-cent nanopayments, check the current pricing on the <a href="https://nanotab.dev/stats" style="color:var(--acc)">stats page</a> before building on that assumption. What NanoTab does guarantee is the settlement rule: content is served only after verified on-chain USDC payment (fail-closed), a signed-only proof gets a 402, and each settled transaction unlocks exactly one call. That guarantee is what makes per-call pricing safe to rely on — a price quote you can trust, and a payment you can verify on-chain.</p>
+<p>Pricing also stays predictable as volume grows. There is no per-transaction fixed fee to amortise, no monthly seat to renegotiate, and no invoice to chase: the fee is 0.1% when you self-host the merchant middleware, or 2% on the hosted gateway, split inside the same USDC payment. For a seller, that turns a catalogue of small requests into revenue immediately; for a buyer, it turns an API menu into a price list an agent can shop from automatically.</p>
+<p>If you are deciding whether per-call pricing fits your product, start with the maths on one unit: what is a single call, article, or fetch worth to the buyer who needs exactly one? If that number is under a dollar, card fees decide the answer for you. If it is a few cents, an HTTP 402 quote in USDC lets the buyer decide instead — and lets an agent compare your price against every alternative automatically, with no sales process in between.</p>
+
 <h2>FAQ</h2>
 <dl class="faq">
-<dt>What are agent micropayments?</dt>
-<dd>Tiny per-call payments (from 1¢) that AI agents make to APIs via HTTP 402 — no subscriptions or API keys. NanoTab settles them in USDC at 0.1% self-host (2% managed gateway).</dd>
-<dt>What is an AI agent wallet?</dt>
-<dd>A wallet controlled by an agent holding USDC for autonomous payments. NanoTab's SDK handles signing, budget caps, and spend logging.</dd>
+<dt>What are micropayments — and nanopayments?</dt>
+<dd>Micropayments are tiny per-call charges (cents); nanopayments usually means sub-cent charges. NanoTab settles USDC on Base via HTTP 402, quoting whole cents with a 1¢ minimum — no subscriptions or API keys for the buyer.</dd>
 <dt>How do HTTP 402 payments work?</dt>
-<dd>Server returns 402 with a machine-readable price → buyer signs USDC and retries with <code>X-Payment</code> → facilitator verifies and proxies to the origin.</dd>
+<dd>The server returns 402 with a machine-readable price (amount, seller wallet, USDC asset). The buyer signs a USDC payment and retries with an <code>X-Payment</code> header. The facilitator verifies the on-chain payment, then serves the content.</dd>
+<dt>What does NanoTab charge?</dt>
+<dd>0.1% (10 bps) self-hosted, or 2% (200 bps) on the hosted publish/gateway path. The fee is split inside the same USDC payment, so the seller receives the net amount in one settlement.</dd>
+<dt>What if a payment doesn't settle on-chain?</dt>
+<dd>Nothing is served. Settlement is fail-closed: a signed-only proof, an unverified transfer, or a replayed transaction returns 402 instead of content.</dd>
 </dl>
 
-<p class="more"><a href="agents.html">Agents integration guide</a> · <a href="https://nanotab.dev">nanotab.dev</a> · <a href="https://github.com/HectorTries/nanotab">GitHub</a></p>
+<h2>Try a live $0.05 call</h2>
+<p>See the 402 for yourself: <code>curl https://gateway.nanotab.dev/health</code> returns HTTP 402 until paid — that 402 <em>is</em> the product demo. Pay it with the agent SDK and the same URL returns 200. Fees: 2% hosted, 0.1% self-host.</p>
+<pre><button class="copy" data-copy="npm i @nanotab/agent-sdk@0.1.6">Copy</button><code>npm i @nanotab/agent-sdk@0.1.6</code> <span style="color:var(--mut)">(buyers)</span> · <code>npm i @nanotab/merchant@0.1.2</code> <span style="color:var(--mut)">(sellers)</span></pre>
+
+<p class="more">Explore NanoTab: <a href="https://nanotab.dev/">nanotab.dev</a> · <a href="/marketplace">Marketplace</a> · <a href="/developers">Developers</a> · <a href="facilitator.html">Facilitator</a> · <a href="agents.html">Agents</a> · <a href="wordpress.html">WordPress</a> · <a href="stripe-alternative.html">Stripe alternative</a></p>
 
 <footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
 </div>

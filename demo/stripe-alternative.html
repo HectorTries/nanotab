@@ -78,19 +78,30 @@ const res = await nanotabFetch('https://your-api.example.com/v1/score');">Copy</
 const res = await nanotabFetch('https://your-api.example.com/v1/score');</code></pre>
 <p>On the seller side you protect the endpoint (see <a href="facilitator.html" style="color:var(--acc)">the facilitator guide</a>); on the buyer side one function call handles price discovery, signing, and retry. The same pattern works for human checkout with a wallet button.</p>
 
-<a class="cta" href="https://nanotab.dev">Start accepting micropayments →</a>
+<h2>Keep Stripe for checkout. Use NanoTab where Stripe can't price.</h2>
+<p>The honest answer is "both, in different places". Stripe remains the right tool for ordinary card checkout — a $20 basket, a subscription, a customer who expects to type a card number. NanoTab earns its place where the sale itself is smaller than Stripe's fixed fee, or where the buyer is not a person at all but an agent making hundreds of small calls a day.</p>
+<p>That boundary is arithmetic, not ideology. At $1, Stripe's 2.9% + 30¢ takes 33¢; NanoTab takes a tenth of a cent self-hosted (0.1%) or 2¢ through the hosted gateway (2%). At 5¢ the comparison stops being close: the card charge loses money on every sale, while the USDC payment settles instantly with no fixed fee at all. If your product can be priced per call, per article, or per fetch, per-call pricing removes the subscription floor that keeps occasional buyers — human or agent — out.</p>
+<p>NanoTab is not a drop-in Stripe replacement, and pretending otherwise would help nobody. Buyers pay in USDC from a Base-compatible wallet; there is no card form, no saved-card one-click, and no consumer checkout UX to copy. What you get instead is a price any software buyer — including an AI agent with the SDK — can pay automatically, with settlement verified on-chain before content or data is served (fail-closed: no verified USDC legs, no unlock). Use Stripe where humans check out, NanoTab where software buys.</p>
+<p><b>About the bundling workaround.</b> Teams that need micro-pricing on cards usually bundle: let usage accrue, then invoice monthly. That converts a pricing problem into a credit problem — you are now extending unsecured credit to strangers, chasing failed invoices, and building dunning machinery, all to collect amounts smaller than the processing fee on one normal sale. Per-call USDC removes the interval entirely: payment and content exchange in the same request, verified on-chain, with nothing to chase afterwards.</p>
+<p><b>What to test first.</b> Pick your smallest countable unit — one API call, one article, one fetch — and price it honestly. Run the fee comparison at that exact price using the table above, then take the live $0.05 test call below: one 402, one payment, one verified settlement. If the numbers work at your price point and your buyers can hold USDC, you have a pricing model your card stack structurally cannot offer.</p>
 
 <h2>FAQ</h2>
 <dl class="faq">
 <dt>Why can't Stripe do micropayments?</dt>
-<dd>The fixed 30¢ per-transaction fee exceeds the price of anything under ~$1. Micropayments on Stripe lose money on every charge.</dd>
+<dd>Stripe charges 2.9% plus a fixed 30¢ per transaction. On a 5¢ sale the fixed fee alone is six times the price, so anything under roughly $1 loses money before other costs.</dd>
 <dt>What is cheaper than Stripe for micropayments?</dt>
-<dd>NanoTab self-host at flat 0.1% with no fixed fee — a 5¢ payment costs five-thousandths of a cent and settles instantly in USDC on Base.</dd>
-<dt>What is the Stripe minimum payment workaround?</dt>
-<dd>Usually bundling micro-charges into monthly invoices or prepaid wallet top-ups. NanoTab removes the need entirely with true per-call billing over HTTP 402.</dd>
+<dd>NanoTab: a flat 0.1% self-hosted (10 bps) or 2% hosted (200 bps), with no fixed fee and a 1¢ minimum. A 5¢ payment costs five-thousandths of a cent in fees self-hosted and settles instantly in USDC on Base.</dd>
+<dt>Is NanoTab a drop-in Stripe replacement?</dt>
+<dd>No — it is a complement. Buyers pay USDC from a wallet, which suits agents and wallet-native readers, not card checkout. Keep Stripe for conventional checkout; use NanoTab where per-call pricing or agent buyers are the point.</dd>
+<dt>What happens if a payment doesn't settle?</dt>
+<dd>Nothing is served. Settlement is fail-closed: content flows only after verified on-chain USDC payment, each transaction unlocks exactly one call, and signed-only proofs return 402.</dd>
 </dl>
 
-<p class="more">Related: <a href="wordpress.html">x402 for WordPress</a> · <a href="micropayments.html">Micropayments for APIs</a> · <a href="mcp.html">Give your agent a wallet</a> · <a href="https://nanotab.dev">nanotab.dev</a> · <a href="https://github.com/HectorTries/nanotab">GitHub</a></p>
+<h2>Try a live $0.05 call</h2>
+<p>See the alternative in action: <code>curl https://gateway.nanotab.dev/health</code> returns HTTP 402 until paid — that 402 <em>is</em> the product demo. Pay it with the agent SDK and the same URL returns 200. Fees: 2% hosted, 0.1% self-host.</p>
+<pre><button class="copy" data-copy="npm i @nanotab/agent-sdk@0.1.6">Copy</button><code>npm i @nanotab/agent-sdk@0.1.6</code> <span style="color:var(--mut)">(buyers)</span> · <code>npm i @nanotab/merchant@0.1.2</code> <span style="color:var(--mut)">(sellers)</span></pre>
+
+<p class="more">Explore NanoTab: <a href="https://nanotab.dev/">nanotab.dev</a> · <a href="/marketplace">Marketplace</a> · <a href="/developers">Developers</a> · <a href="micropayments.html">Micropayments</a> · <a href="facilitator.html">Facilitator</a> · <a href="agents.html">Agents</a> · <a href="wordpress.html">WordPress</a></p>
 
 <footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
 </div>

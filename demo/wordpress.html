@@ -77,24 +77,37 @@ footer a{color:var(--mut)}
 <h2>x402 for WordPress vs Stripe</h2>
 <table>
 <tr><th></th><th>Stripe</th><th>NanoTab x402</th></tr>
-<tr><td>Fee on a $1 sale</td><td>$0.33 (2.9% + 30¢)</td><td>$0.001 (0.1% self-host)</td><td>$0.02 (2% gateway)</td></tr>
+<tr><td>Fee on a $1 sale</td><td>$0.33 (2.9% + 30¢)</td><td>$0.001 self-host (0.1%) · $0.02 gateway (2%)</td></tr>
 <tr><td>Minimum viable price</td><td>~$1 (fixed fee eats micros)</td><td>1¢</td></tr>
 <tr><td>Payout delay</td><td>2–7 days</td><td>Instant, on-chain</td></tr>
 <tr><td>Chargebacks</td><td>Yes</td><td>Impossible (push payment)</td></tr>
 <tr><td>Agent-readable</td><td>No</td><td>Yes — native 402</td></tr>
 </table>
 
+<h2>Per-article pricing vs a monthly membership</h2>
+<p>A membership asks every reader for the same monthly commitment, whether they read one article or fifty. Per-article pricing asks for five cents once. For publishers whose visitors arrive from search, social links, or an agent's research task — read one thing, leave — the smaller ask converts readers a subscription never reaches, and every sale is final: a USDC push payment cannot be charged back weeks later.</p>
+<p>Be clear-eyed about who can pay, though. A WordPress USDC paywall serves readers who hold USDC in a Base-compatible wallet, and AI agents paying programmatically through the same 402 endpoint. It is not a drop-in replacement for card checkout, and it will not convert a card-only audience. Where it fits is the content people increasingly reach through agents and wallet-native readers — plus long-tail articles whose audience is too thin for a subscription but too valuable to give away.</p>
+<p>Settlement is fail-closed: the unlock happens only after verified on-chain USDC payment reaches your wallet (minus the fee — 0.1% self-host, 2% via the managed gateway). A signed-only proof or an unverified transfer returns 402 and no content, and each settled transaction unlocks one read — replays do not work. Keep a free preview visible, price the full piece honestly, and let the 402 do the negotiating: humans see the price, agents read it directly.</p>
+<p><b>Pricing the paywall.</b> Start from the value of the single piece, not from a subscription divided by thirty. A short answer worth five cents to a casual reader may be worth nothing as part of a monthly plan they will never buy. Compare your candidate price against the fee table above: at 5¢ a card charge loses money outright; at NanoTab's hosted 2% the fee is a tenth of a cent. Test one price on one article, watch whether wallet-holding readers and agents convert, and adjust — per-article prices can differ, unlike a single membership tier.</p>
+<p><b>Agents read the same page.</b> The same URL serves both audiences. A human sees the paywall card with the price in USDC. An agent sees a machine-readable 402 quote and can pay programmatically through the SDK or MCP server, with no account and no checkout form. If a growing share of your traffic arrives via agents doing research tasks, that second path is not a side feature — it is the reader you are actually selling to.</p>
+
 <h2>FAQ</h2>
 <dl class="faq">
 <dt>How do I add a crypto paywall to WordPress?</dt>
-<dd>Install the NanoTab plugin, set your wallet address, and use the <code>[nanotab]</code> shortcode around premium content. Readers pay USDC — no Stripe needed.</dd>
+<dd>Install the NanoTab plugin, set your USDC wallet address on Base, and wrap premium content in the <code>[nanotab price=0.05]</code> shortcode. Unpaid requests get a 402 with the price; paid requests unlock after settlement verifies.</dd>
 <dt>What fees does a WordPress USDC paywall charge?</dt>
-<dd>0.1% self-host (2% managed gateway) per payment. A $1 article costs you a tenth of a cent self-host, versus 33¢ on Stripe.</dd>
+<dd>0.1% self-host (10 bps) or 2% (200 bps) via the managed gateway, split inside the same payment. A $1 article costs a tenth of a cent in fees self-hosted, versus 33¢ (2.9% + 30¢) on Stripe.</dd>
 <dt>Do readers need an account or credit card?</dt>
-<dd>No. Any Base-compatible wallet works, and AI agents can pay through the same endpoint programmatically.</dd>
+<dd>No account or card — but they do need USDC in a Base-compatible wallet. AI agents can pay through the same endpoint programmatically, with no wallet UI at all.</dd>
+<dt>What happens if a payment doesn't settle?</dt>
+<dd>The content stays locked. Settlement is fail-closed: only buyers with verified on-chain USDC payment (one transaction per unlock) see the full piece; everyone else gets the 402 quote.</dd>
 </dl>
 
-<p class="more">Related: <a href="stripe-alternative.html">NanoTab as a Stripe alternative</a> · <a href="micropayments.html">Micropayments for APIs</a> · <a href="facilitator.html">How the facilitator works</a> · <a href="https://nanotab.dev">nanotab.dev</a> · <a href="https://github.com/HectorTries/nanotab">GitHub</a></p>
+<h2>Try a live $0.05 call</h2>
+<p>See the paywall flow for yourself: <code>curl https://gateway.nanotab.dev/health</code> returns HTTP 402 until paid — that 402 <em>is</em> the product demo. Pay it with the agent SDK and the same URL returns 200. Fees: 2% hosted, 0.1% self-host.</p>
+<pre><button class="copy" data-copy="npm i @nanotab/agent-sdk@0.1.6">Copy</button><code>npm i @nanotab/agent-sdk@0.1.6</code> <span style="color:var(--mut)">(buyers)</span> · <code>npm i @nanotab/merchant@0.1.2</code> <span style="color:var(--mut)">(sellers)</span></pre>
+
+<p class="more">Explore NanoTab: <a href="https://nanotab.dev/">nanotab.dev</a> · <a href="/marketplace">Marketplace</a> · <a href="/developers">Developers</a> · <a href="micropayments.html">Micropayments</a> · <a href="facilitator.html">Facilitator</a> · <a href="agents.html">Agents</a> · <a href="stripe-alternative.html">Stripe alternative</a></p>
 
 <footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
 </div>

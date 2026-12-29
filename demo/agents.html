@@ -34,6 +34,7 @@ pre code{background:none;padding:0}
 .faq dt{font-weight:700;margin-top:16px}.faq dd{margin:4px 0 0 0;color:#cfd8e3}
 footer{margin-top:60px;padding-top:20px;border-top:1px solid var(--line);color:var(--mut);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
 footer a{color:var(--mut)}
+.more a{color:var(--acc)}
 </style>
 </head>
 <body>
@@ -74,19 +75,35 @@ const data = await nanotabFetch('https://gateway.nanotab.dev/keyword/ai%20agents
 <li>Agent skill: <code>nanotab-pay</code> · Machine-readable: <a href="/llms.txt" style="color:var(--acc)">llms.txt</a></li>
 </ul>
 
+<h2>Budget guardrails for autonomous spend</h2>
+<p>Giving an agent a wallet means deciding, in advance, what it may spend. <code>nanotabFetch</code> takes those limits as options: <code>price</code> caps any single call, <code>budget</code> caps total spend across calls, and <code>allowlist</code> restricts which hosts the agent may pay at all. Anything outside those bounds is refused before a payment is signed — the agent gets an error, not a bill.</p>
+<pre><button class="copy" data-copy="import { nanotabFetch } from '@nanotab/agent-sdk';
+const data = await nanotabFetch('https://gateway.nanotab.dev/health', { price: 0.1, budget: 1.0 });">Copy</button><code>import { nanotabFetch } from '@nanotab/agent-sdk';
+const data = await nanotabFetch('https://gateway.nanotab.dev/health', { price: 0.1, budget: 1.0 });</code></pre>
+<p>Here the agent will pay at most ten cents for any one call and one dollar in total. Every settled payment is also appended to a local spend log (<code>nanotab-spend.log</code> by default), so you can audit what was bought, from whom, and for how much — without trusting the agent's own report.</p>
+<p>The signing key stays out of your code and your repo: set <code>NANOTAB_WALLET_KEY</code> in the environment (or a secret manager in production) and the SDK signs locally. Settlement is fail-closed on the server side as well: content flows only after verified on-chain USDC payment, a signed-only proof returns 402, and one settled transaction unlocks exactly one call. If your stack prefers the Model Context Protocol, the same wallet is available as <code>@nanotab/mcp-server</code>, exposing <code>nanotab_price</code> (quote without paying) and <code>nanotab_pay</code> (fetch and pay up to a cap you set).</p>
+<p>Fees stay proportional at every scale: 2% (200 bps) via the hosted gateway, or 0.1% (10 bps) when the seller self-hosts. An agent paying five cents through the gateway costs the seller a tenth of a cent in protocol fee — small enough that per-call pricing beats a monthly subscription for bursty, unpredictable agent workloads.</p>
+<p><b>Quote first, pay second.</b> Not every fetch should be paid sight-unseen. The MCP server's <code>nanotab_price</code> tool returns the 402 terms — price, merchant, asset — without paying, so an agent (or a human reviewing its plan) can decide before money moves. <code>nanotab_pay</code> then fetches the URL within a maximum amount you set. That two-step pattern maps well to research agents: discover what a source costs, compare it with alternatives, and only then spend.</p>
+<p><b>Failures are boring, on purpose.</b> Three things can go wrong, and all three end in no-charge or no-content. If a call breaches your price cap, budget, or allowlist, the SDK refuses before signing. If the payment settles but verification fails, the server returns 402 and no content is served. If a transaction is replayed, it is rejected as already settled. Your agent's loop can treat all three the same way: log it, adjust, and continue — the wallet never silently spends outside the limits you set.</p>
+<p>Start small: fund the wallet with a dollar, cap it there, and let the agent earn a bigger budget by completing tasks within it. Per-call pricing makes that ramp natural — there is no subscription to upgrade mid-task, and no human approving each five-cent purchase.</p>
+
 <h2>FAQ</h2>
 <dl class="faq">
 <dt>Do I need ETH for gas?</dt>
-<dd>No. The Circle TokenPaymaster sponsors gas from your USDC. Your agent wallet holds only USDC — 0 ETH works.</dd>
-<dt>What is the minimum payment?</dt>
-<dd>1¢ (one USDC cent).</dd>
-<dt>What does NanoTab charge?</dt>
-<dd>0.1% self-host (10 bps) or 2% managed gateway, taken atomically inside the same payment — the merchant receives the net amount.</dd>
-<dt>What if the payment is wrong?</dt>
-<dd>The gateway returns 402 again with the reason (underpay, wrong asset, bad signature). Nothing is charged on-chain until verification passes.</dd>
-<dt>Is my private key safe?</dt>
-<dd>The key lives only in your <code>NANOTAB_WALLET_KEY</code> env var — it never touches a repo. For production, use a secret manager (Vault, KMS, 1Password Connect).</dd>
+<dd>No. Gas is sponsored from your USDC — the agent wallet holds only USDC, and 0 ETH works.</dd>
+<dt>What does NanoTab charge, and what is the minimum?</dt>
+<dd>2% (200 bps) via the hosted gateway or 0.1% (10 bps) self-hosted, split inside the same payment. The minimum payment is 1¢ (one USDC cent).</dd>
+<dt>How do budget caps work?</dt>
+<dd>Pass <code>price</code> (per-call cap), <code>budget</code> (total cap), and optionally <code>allowlist</code> to <code>nanotabFetch</code>. Calls outside the limits are refused before signing, and settled spend is logged locally for audit.</dd>
+<dt>What if a payment fails or is replayed?</dt>
+<dd>Settlement is fail-closed: unverified or signed-only proofs return 402 with no content, and each settled transaction unlocks exactly one call. Your key stays in the <code>NANOTAB_WALLET_KEY</code> environment variable — use a secret manager in production.</dd>
 </dl>
+
+<h2>Try a live $0.05 call</h2>
+<p>See the 402 for yourself: <code>curl https://gateway.nanotab.dev/health</code> returns HTTP 402 until paid — that 402 <em>is</em> the product demo. Pay it with the agent SDK and the same URL returns 200. Fees: 2% hosted, 0.1% self-host.</p>
+<pre><button class="copy" data-copy="npm i @nanotab/agent-sdk@0.1.6">Copy</button><code>npm i @nanotab/agent-sdk@0.1.6</code> <span style="color:var(--mut)">(buyers)</span> · <code>npm i @nanotab/merchant@0.1.2</code> <span style="color:var(--mut)">(sellers)</span></pre>
+
+<p class="more">Explore NanoTab: <a href="https://nanotab.dev/">nanotab.dev</a> · <a href="/marketplace">Marketplace</a> · <a href="/developers">Developers</a> · <a href="micropayments.html">Micropayments</a> · <a href="facilitator.html">Facilitator</a> · <a href="wordpress.html">WordPress</a> · <a href="stripe-alternative.html">Stripe alternative</a></p>
 
 <footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
 </div>

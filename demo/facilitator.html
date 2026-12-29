@@ -56,7 +56,7 @@ footer a{color:var(--mut)}
 <h2>1 · Protect your endpoint</h2>
 <p>Point your paid route at the NanoTab gateway (or self-host the verifier). Unpaid requests get a machine-readable <code>402</code>:</p>
 <pre><button class="copy" data-copy='{"code":402,"price":"0.05","asset":"USDC@8453","merchant":"0xYourWallet"}'>Copy</button><code>{"code":402,"price":"0.05","asset":"USDC@8453","merchant":"0xYourWallet"}</code></pre>
-<p>Set <code>price</code> to anything ≥ $0.01. Human buyers see a wallet-pay card; agents handle the 402 programmatically.</p>
+<p>Set <code>price</code> to any whole-cent amount from 1¢. Human buyers see a wallet-pay card; agents handle the 402 programmatically.</p>
 
 <h2>2 · The gateway verifies, then proxies</h2>
 <div class="flow">
@@ -86,17 +86,33 @@ footer a{color:var(--mut)}
 <li><b>Instant cash flow</b> — USDC lands in your wallet the same block.</li>
 </ul>
 
+<h2>What the facilitator checks before content flows</h2>
+<p>A facilitator is only useful if its "yes" means money actually moved. NanoTab's check is deliberately boring: the payment must cover the quoted price, be addressed to the seller's wallet, use USDC on Base (<code>0x833589fcD6eDB6e08f4C7c32D4F71B54BdA4B4E5</code>), and the on-chain transfer legs must match the quoted split exactly — net amount to the seller, fee amount to the fee wallet, both sent by the payer named in the proof. The same terms are mirrored in the <code>Payment-Required</code> response header, with USDC identified by name (<code>USD Coin</code>) and version (<code>2</code>), so standard x402 clients can parse the quote without guessing.</p>
+<p>Settlement is fail-closed. A signed-only proof with no on-chain transfer gets <code>402 settlement_required</code>, not your content. Each verified transaction is also burned after one use: replaying the same payment for a second call returns a 402. That pair of rules — verified legs, one payment per call — is the whole security model. There is no account balance to trust and no webhook to spoof; the receipt either contains the exact USDC legs or it does not.</p>
+<p>You can run this check two ways. The hosted gateway verifies for you at 2% (200 bps). Self-hosting with the merchant middleware verifies on your own server at 0.1% (10 bps):</p>
+<pre><button class="copy" data-copy="npm i @nanotab/merchant@0.1.2">Copy</button><code>import { nanotabCharge } from '@nanotab/merchant';
+app.get('/v1/score', nanotabCharge({ price: 0.05, wallet: '0xYourWallet' }), handler);</code></pre>
+<p>Either way the buyer experience is identical: hit the URL, receive a 402 quote, pay USDC, retry with <code>X-Payment</code>, get the data — with settlement verified before the handler runs.</p>
+<p><b>Hosted or self-hosted?</b> The hosted gateway at 2% is the fastest path: no server changes, verification handled for you, and your endpoint is reachable at a public URL immediately. Self-hosting at 0.1% trades that convenience for control — you run the merchant middleware, your server checks the on-chain receipt against a Base RPC endpoint, and the exact fee legs must match before your handler runs. At low volume the hosted fee on a five-cent call is a tenth of a cent; at high volume the difference between 2% and 0.1% is real money. Start hosted, measure real call volume, and self-host when the saving pays for the operations work.</p>
+<p>Either path, test the failure cases before you announce a paid endpoint: pay nothing and confirm you get a 402 quote, not content; sign without settling and confirm you still get a 402; settle once and confirm the same transaction cannot buy a second call. If all three behave, the happy path — quote, pay, retry, data — can be trusted.</p>
+
 <h2>FAQ</h2>
 <dl class="faq">
 <dt>What is an x402 facilitator?</dt>
-<dd>The service that verifies USDC payments for sellers — checking amount, merchant, asset, and signature — then proxies to the origin. NanoTab's public facilitator lives at <code>gateway.nanotab.dev</code>.</dd>
+<dd>The service that verifies USDC payments for sellers — amount, merchant wallet, USDC-on-Base asset, signature, and the on-chain transfer legs — then lets the request through to your origin. NanoTab's public facilitator is at <code>gateway.nanotab.dev</code>.</dd>
 <dt>How do I charge per API call?</dt>
-<dd>Return 402 with a machine-readable price. Buyers pay USDC and retry; the facilitator verifies and forwards. Minimum 1¢, fee 0.1% self-host (2% managed gateway).</dd>
-<dt>How does the fee split work?</dt>
-<dd>The fee (0.1% self-host, 2% gateway) is split atomically in the same transfer — you get the net amount instantly, no invoicing or payout delay.</dd>
+<dd>Return HTTP 402 with a machine-readable price (e.g. via <code>@nanotab/merchant</code>). Buyers pay USDC and retry with <code>X-Payment</code>; the facilitator verifies settlement and forwards the call. Minimum 1¢.</dd>
+<dt>What does the facilitator charge?</dt>
+<dd>2% (200 bps) on the hosted gateway, or 0.1% (10 bps) self-hosted — split atomically inside the same USDC payment, so you receive the net amount with no invoicing or payout delay.</dd>
+<dt>What does fail-closed mean here?</dt>
+<dd>Content is served only after verified on-chain settlement. A signed-only proof returns <code>402 settlement_required</code>, and each settled transaction unlocks exactly one call — replays return 402.</dd>
 </dl>
 
-<p class="more">Related: <a href="stripe-alternative.html">Cheaper than Stripe</a> · <a href="micropayments.html">Micropayments for APIs</a> · <a href="mcp.html">Give your agent a wallet</a> · <a href="https://nanotab.dev">nanotab.dev</a> · <a href="https://github.com/HectorTries/nanotab">GitHub</a></p>
+<h2>Try a live $0.05 call</h2>
+<p>See the facilitator quote for yourself: <code>curl https://gateway.nanotab.dev/health</code> returns HTTP 402 until paid — that 402 <em>is</em> the product demo. Pay it with the agent SDK and the same URL returns 200. Fees: 2% hosted, 0.1% self-host.</p>
+<pre><button class="copy" data-copy="npm i @nanotab/agent-sdk@0.1.6">Copy</button><code>npm i @nanotab/agent-sdk@0.1.6</code> <span style="color:var(--mut)">(buyers)</span> · <code>npm i @nanotab/merchant@0.1.2</code> <span style="color:var(--mut)">(sellers)</span></pre>
+
+<p class="more">Explore NanoTab: <a href="https://nanotab.dev/">nanotab.dev</a> · <a href="/marketplace">Marketplace</a> · <a href="/developers">Developers</a> · <a href="micropayments.html">Micropayments</a> · <a href="agents.html">Agents</a> · <a href="wordpress.html">WordPress</a> · <a href="stripe-alternative.html">Stripe alternative</a></p>
 
 <footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
 </div>
