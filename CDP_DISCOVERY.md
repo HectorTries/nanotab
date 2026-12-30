@@ -1,7 +1,9 @@
 # CDP Discovery Runbook — Coinbase Agentic Market indexing
 
-Status (2026-12-30): **keys not yet provided — indexing pending.** Nothing in
-this doc is live until CDP keys exist and a CDP-facilitated route ships.
+Status (2026-12-30): **CDP keys provided and stored as gateway worker
+secrets; CDP-facilitated flagship route added (undeployed).** Indexing is
+still pending until the gateway deploys and one real paid call settles via
+the CDP Facilitator (see (c)).
 
 ## (a) Why we are unindexed
 
@@ -23,12 +25,15 @@ domain the seller controls.
 
 ## (b) Env vars needed
 
-Worker secrets (never hardcoded, never committed):
+Worker secrets (never hardcoded, never committed; names only here — never
+paste values into this doc or git):
 
-- `CDP_API_KEY_ID`
-- `CDP_API_KEY_SECRET`
+- `CDP_API_KEY_ID` — **provided and stored as a `nanotab-gateway` worker
+  secret on 2026-12-30**
+- `CDP_API_KEY_SECRET` — **provided and stored as a `nanotab-gateway` worker
+  secret on 2026-12-30**
 
-Add via wrangler secret management, e.g. on the gateway worker:
+Set via wrangler secret management, e.g. on the gateway worker:
 
 ```sh
 cd nanotab/workers/gateway
@@ -36,18 +41,34 @@ wrangler secret put CDP_API_KEY_ID
 wrangler secret put CDP_API_KEY_SECRET
 ```
 
-## (c) Steps once keys exist
+## (c) Route, steps done, and remaining
 
-1. Add a CDP-facilitated route on the gateway (settle via the CDP Facilitator
-   instead of / in addition to self-settlement) using the secrets above.
-2. Put the secrets in place with `wrangler secret put` (see (b)).
-3. Run validation: https://agentic.market/validate
-4. Make **one paid call per flagship listing from a production client** so the
-   facilitator settles real payments and indexing triggers.
-5. Re-check merchant lookup / search for the wallet and "nanotab".
+Done (2026-12-30, undeployed):
 
-CDP integration is doc-only prep in the current task — no settlement code for
-it exists yet. Do not fake indexing or settlement without keys.
+- Added `GET /cdp/report` on the gateway worker (`workers/gateway/src/index.ts`),
+  priced **$0.01 USDC on Base (`eip155:8453`, 10000 units)**, `payTo` =
+  `MERCHANT_WALLET`. The existing self-settled proxy flow is untouched;
+  this route is additive alongside it.
+- Paid calls delegate verify + settle to the CDP Facilitator REST APIs
+  (`POST https://api.cdp.coinbase.com/platform/v2/x402/verify` and
+  `.../settle`) using per-request JWT auth per `@coinbase/cdp-sdk`
+  `generateJwt` (EdDSA for base64 Ed25519 secrets, ES256 for PEM EC
+  secrets; WebCrypto only, no new npm deps). Verification is free; the
+  first 1,000 onchain facilitator transactions/month are free (then
+  $0.001 each).
+- Fail-closed: keys unset → `503 {error:"cdp_not_configured"}`; unpaid or
+  facilitator-rejected → 402; facilitator/settle failure → 502 with a loud
+  log. Content is never served unpaid.
+
+Remaining:
+
+1. Deploy the gateway worker.
+2. Validate: https://agentic.market/validate
+3. Make **one paid call per flagship listing from a production x402
+   client** so the facilitator settles real payments and indexing triggers.
+4. Re-check merchant lookup / search for the wallet and "nanotab".
+
+Do not fake indexing or settlement without real CDP-settled payments.
 
 ## (d) Bootstrap ranking
 

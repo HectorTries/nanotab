@@ -77,6 +77,8 @@ interface Env {
   NANOTAB_STATS?: KVNamespace; // paid-call counters (wrangler kv namespace create NANOTAB_STATS)
   NANOTAB_JEV_ENABLED?: string; // "1" = opt-in SafeSpend-lite risk scoring (log-only, never blocks)
   TYPESAFE_API_KEY?: string; // TypeSafe API key (wrangler secret ONLY) — Jev risk gate
+  CDP_API_KEY_ID?: string; // CDP Facilitator API key ID (wrangler secret) — GET /cdp/report only
+  CDP_API_KEY_SECRET?: string; // CDP Facilitator API key secret (wrangler secret ONLY, never committed)
 }
 
 // Verify logic (proof checks, fee math, constants) lives in the shared
@@ -178,6 +180,298 @@ function paymentRequiredResponse(req: Request, env: Env, extra?: { error?: strin
 
 function challenge(req: Request, env: Env): Response {
   return paymentRequiredResponse(req, env);
+}
+
+// --- CDP-facilitated flagship route: GET /cdp/report ---
+// Coinbase Agentic Market indexes a route only after the CDP Facilitator
+// settles a payment for it, so this ONE route delegates verify+settle to
+// CDP (POST https://api.cdp.coinbase.com/platform/v2/x402/{verify,settle})
+// while every other path keeps the self-settled buyer-tx flow, untouched.
+// Auth mirrors @coinbase/cdp-sdk generateJwt: per-request JWT, header
+// {alg, kid, typ, nonce} (alg EdDSA for base64 Ed25519 secrets — 64 bytes
+// seed||public, or a bare 32-byte seed — ES256 for PEM EC secrets), claims
+// {sub: kid, iss: 'cdp', uris: ['POST api.cdp.coinbase.com<path>'],
+// iat/nbf: now, exp: now+120}, sent as Authorization: Bearer. WebCrypto
+// only — no new deps. FAIL CLOSED: missing keys -> 503; facilitator
+// verify/settle failure -> 402/502. Content is never served unpaid, and a
+// failed settle is never reported as success.
+// (First 1000 CDP onchain facilitator tx/month are free.)
+const CDP_HOST = 'api.cdp.coinbase.com';
+const CDP_VERIFY_PATH = '/platform/v2/x402/verify';
+const CDP_SETTLE_PATH = '/platform/v2/x402/settle';
+const CDP_REPORT_PATH = '/cdp/report';
+const CDP_REPORT_URL = 'https://gateway.nanotab.dev/cdp/report';
+const CDP_REPORT_PRICE_UNITS = '10000'; // $0.01 USDC (6 decimals)
+const CDP_REPORT_DESC = 'NanoTab: sample research report (CDP-facilitated)';
+const CDP_REPORT_INPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    topic: { type: 'string', description: 'Report topic (optional query parameter)' },
+  },
+  required: [] as string[],
+};
+
+function b64ToBytes(b64: string): Uint8Array {
+  const clean = b64.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(clean + '='.repeat((4 - (clean.length % 4)) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function b64urlEncode(data: Uint8Array): string {
+  let bin = '';
+  for (const b of data) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (const b of bytes) hex += b.toString(16).padStart(2, '0');
+  return hex;
+}
+
+// Minimal DER helpers to wrap a SEC1 EC private key into PKCS#8 (WebCrypto
+// importKey 'pkcs8' rejects raw SEC1; legacy CDP EC secrets are PEM
+// -----BEGIN EC PRIVATE KEY-----). PKCS#8: SEQ{ INT 0, algId, OCTET(sec1) }.
+function derElement(tag: number, content: Uint8Array): Uint8Array {
+  const lenBytes: number[] = [];
+  let n = content.length;
+  if (n < 128) lenBytes.push(n);
+  else {
+    const tmp: number[] = [];
+    while (n > 0) { tmp.unshift(n & 0xff); n >>= 8; }
+    lenBytes.push(0x80 | tmp.length, ...tmp);
+  }
+  return Uint8Array.from([tag, ...lenBytes, ...content]);
+}
+
+function sec1ToPkcs8(sec1: Uint8Array): Uint8Array {
+  const algId = derElement(0x30, Uint8Array.from([
+    0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, // ecPublicKey (1.2.840.10045.2.1)
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, // prime256v1 (1.2.840.10045.3.1.7)
+  ]));
+  return derElement(0x30, Uint8Array.from([
+    0x02, 0x01, 0x00, ...algId, ...derElement(0x04, sec1),
+  ]));
+}
+
+async function cdpSigningKey(env: Env): Promise<{ key: CryptoKey; alg: 'EdDSA' | 'ES256' }> {
+  const secret = (env.CDP_API_KEY_SECRET ?? '').trim();
+  if (secret.includes('BEGIN')) { // PEM EC key -> ES256
+    const label = /-----BEGIN ([A-Z ]+)-----/.exec(secret)?.[1]?.trim() ?? '';
+    const body = secret.split('\n').filter((l) => !l.trim().startsWith('-----')).join('').replace(/\s+/g, '');
+    let der = b64ToBytes(body);
+    if (label === 'EC PRIVATE KEY') der = sec1ToPkcs8(der); // SEC1 -> PKCS#8
+    else if (label !== 'PRIVATE KEY') throw new Error('unsupported CDP_API_KEY_SECRET PEM label');
+    const key = await crypto.subtle.importKey('pkcs8', der as BufferSource, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    return { key, alg: 'ES256' };
+  }
+  const decoded = b64ToBytes(secret); // base64 Ed25519: 64B seed||pub (SDK) or bare 32B seed
+  if (decoded.length !== 64 && decoded.length !== 32) {
+    throw new Error('unsupported CDP_API_KEY_SECRET format (need base64 Ed25519 or PEM EC key)');
+  }
+  // Import via JWK (d=seed, x=public) exactly like the CDP SDK: 'raw'
+  // Ed25519 import rejects the 'sign' usage in Node WebCrypto, while JWK
+  // import with ['sign'] works in both Node and workerd.
+  let pub: Uint8Array;
+  if (decoded.length === 64) {
+    pub = decoded.subarray(32);
+  } else { // bare 32-byte seed: derive the public half via SPKI export
+    const rawKey = await crypto.subtle.importKey('raw', decoded as BufferSource, { name: 'Ed25519' }, true, []);
+    const spki = new Uint8Array(await crypto.subtle.exportKey('spki', rawKey));
+    pub = spki.subarray(spki.length - 32);
+  }
+  const jwk: JsonWebKey = { kty: 'OKP', crv: 'Ed25519', d: b64urlEncode(decoded.subarray(0, 32)), x: b64urlEncode(pub) };
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, false, ['sign']);
+  } catch {
+    key = await crypto.subtle.importKey('raw', decoded.subarray(0, 32) as BufferSource, { name: 'Ed25519' }, false, ['sign']);
+  }
+  return { key, alg: 'EdDSA' };
+}
+
+async function cdpJwt(env: Env, path: string): Promise<string> {
+  const { key, alg } = await cdpSigningKey(env);
+  const now = Math.floor(Date.now() / 1000);
+  const enc = new TextEncoder();
+  const header = { alg, kid: env.CDP_API_KEY_ID, typ: 'JWT', nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))) };
+  const claims = {
+    sub: env.CDP_API_KEY_ID, iss: 'cdp',
+    uris: [`POST ${CDP_HOST}${path}`],
+    iat: now, nbf: now, exp: now + 120,
+  };
+  const input = `${b64urlEncode(enc.encode(JSON.stringify(header)))}.${b64urlEncode(enc.encode(JSON.stringify(claims)))}`;
+  const sigParams: EcdsaParams | Algorithm = alg === 'ES256' ? { name: 'ECDSA', hash: 'SHA-256' } : { name: 'Ed25519' };
+  const sig = new Uint8Array(await crypto.subtle.sign(sigParams, key, enc.encode(input)));
+  return `${input}.${b64urlEncode(sig)}`;
+}
+
+async function cdpFacilitator(env: Env, path: string, body: unknown): Promise<{ status: number; json: any }> {
+  const token = await cdpJwt(env, path);
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 20000);
+  let res: Response;
+  try {
+    res = await fetch(`https://${CDP_HOST}${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+  } finally { clearTimeout(t); }
+  const text = await res.text();
+  let json: any = null;
+  try { json = JSON.parse(text); } catch { json = null; }
+  return { status: res.status, json };
+}
+
+function decodeCdpPaymentPayload(header: string): any {
+  const trimmed = header.trim();
+  if (trimmed.startsWith('{')) return JSON.parse(trimmed);
+  return JSON.parse(new TextDecoder().decode(b64ToBytes(trimmed)));
+}
+
+function cdpReportRequirements(env: Env) {
+  return {
+    scheme: 'exact',
+    network: NANOTAB_NETWORK_CAIP2,
+    amount: CDP_REPORT_PRICE_UNITS,
+    maxAmountRequired: CDP_REPORT_PRICE_UNITS,
+    asset: USDC_BASE_MAINNET,
+    payTo: env.MERCHANT_WALLET,
+    maxTimeoutSeconds: 300,
+    description: CDP_REPORT_DESC,
+    mimeType: 'application/json',
+    bazaar: { inputSchema: CDP_REPORT_INPUT_SCHEMA },
+    // EIP-712 USDC name/version so x402 clients can build exact authorizations.
+    extra: { name: 'USD Coin', version: '2' },
+  };
+}
+
+function cdpReportBody(env: Env) {
+  // Mirror paymentRequiredBody's bazaar shape, with a populated output example.
+  const bazaarSchema = {
+    schema: {
+      properties: {
+        input: { properties: { body: CDP_REPORT_INPUT_SCHEMA, queryParams: CDP_REPORT_INPUT_SCHEMA } },
+        output: {
+          properties: {
+            example: {
+              type: 'object',
+              example: {
+                report: 'Sample research report: Base mainnet USDC settlement activity summary.',
+                provider: 'NanoTab',
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  return {
+    x402Version: 2,
+    resource: { url: CDP_REPORT_URL, description: CDP_REPORT_DESC, mimeType: 'application/json' },
+    accepts: [cdpReportRequirements(env)],
+    extensions: { bazaar: bazaarSchema },
+  };
+}
+
+function cdpPaymentRequiredResponse(env: Env, extra?: { error?: string; code?: string }): Response {
+  const body = {
+    ...cdpReportBody(env),
+    ...(extra?.error ? { error: extra.error } : {}),
+    ...(extra?.code ? { code: extra.code } : {}),
+  };
+  return Response.json(body, { status: 402, headers: { 'Payment-Required': headerJson(body) } });
+}
+
+async function serveCdpReport(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  if (!env.CDP_API_KEY_ID || !env.CDP_API_KEY_SECRET) {
+    return Response.json({ error: 'cdp_not_configured' }, { status: 503 });
+  }
+  if (!env.MERCHANT_WALLET) {
+    return Response.json({ error: 'misconfigured: MERCHANT_WALLET not set' }, { status: 500 });
+  }
+  const header = req.headers.get('PAYMENT-SIGNATURE') ?? req.headers.get('X-Payment');
+  if (!header) return cdpPaymentRequiredResponse(env);
+
+  let paymentPayload: any;
+  try {
+    paymentPayload = decodeCdpPaymentPayload(header);
+  } catch {
+    return cdpPaymentRequiredResponse(env, { error: 'malformed payment payload', code: 'payment_invalid' });
+  }
+  // CDP x402 v2 requires paymentPayload.accepted (the PaymentRequirements the
+  // buyer accepted); v1-shaped payloads ({scheme,network,payload}) are rejected
+  // with invalid_request. Canonicalize server-side: accepted is always this
+  // route's own requirements, never client-supplied.
+  const cdpRequirements = cdpReportRequirements(env);
+  const facilitatorBody = {
+    x402Version: 2,
+    paymentPayload: {
+      x402Version: 2,
+      accepted: cdpRequirements,
+      payload: paymentPayload?.payload,
+    },
+    paymentRequirements: cdpRequirements,
+  };
+
+  let verify: { status: number; json: any };
+  try {
+    verify = await cdpFacilitator(env, CDP_VERIFY_PATH, facilitatorBody);
+  } catch (e) {
+    console.log(`[nanotab-gw][cdp] verify request failed for ${CDP_REPORT_PATH}: ${(e as Error).message}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  if (verify.status < 200 || verify.status >= 300 || !verify.json) {
+    console.log(`[nanotab-gw][cdp] verify HTTP ${verify.status} for ${CDP_REPORT_PATH}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  if (!verify.json.isValid) {
+    const reason = verify.json.invalidReason || verify.json.invalidMessage || 'payment_invalid';
+    console.log(`[nanotab-gw][cdp] verify rejected ${CDP_REPORT_PATH}: ${reason}`);
+    return cdpPaymentRequiredResponse(env, { error: String(reason), code: 'payment_invalid' });
+  }
+
+  const report = {
+    report: 'Sample research report: Base mainnet USDC settlement activity summary. This sample payload confirms end-to-end CDP-facilitated x402 settlement (verify + settle via the Coinbase CDP Facilitator).',
+    provider: 'NanoTab',
+  };
+
+  // Settle BEFORE responding: the report bytes are sent only after the
+  // facilitator confirms on-chain settlement. A settle failure here is
+  // logged loudly and fails closed (402/502) — never fake success.
+  let settle: { status: number; json: any };
+  try {
+    settle = await cdpFacilitator(env, CDP_SETTLE_PATH, facilitatorBody);
+  } catch (e) {
+    console.error(`[nanotab-gw][cdp] SETTLEMENT FAILED (verify ok, settle request error) for ${CDP_REPORT_PATH} payer=${verify.json.payer ?? 'unknown'}: ${(e as Error).message} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  if (settle.status < 200 || settle.status >= 300 || !settle.json?.success) {
+    const reason = settle.json?.errorReason || settle.json?.errorMessage || `http-${settle.status}`;
+    console.error(`[nanotab-gw][cdp] SETTLEMENT FAILED (verify ok) for ${CDP_REPORT_PATH} payer=${verify.json.payer ?? 'unknown'} reason=${reason} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
+  console.log(`[nanotab-gw][cdp] settled $0.01 for ${CDP_REPORT_PATH}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'}`);
+  recordPaidCall(ctx, env, BigInt(CDP_REPORT_PRICE_UNITS));
+  const paymentResponse = {
+    success: true,
+    transaction: txHash,
+    network: settle.json.network ?? NANOTAB_NETWORK_CAIP2,
+    payer: settle.json.payer ?? verify.json.payer ?? '',
+  };
+  return Response.json(report, {
+    headers: {
+      'access-control-allow-origin': '*',
+      'Payment-Response': btoa(JSON.stringify(paymentResponse)),
+      'x-nanotab': 'settled-cdp',
+      'x-nanotab-settle': `cdp facilitator tx=${txHash}`,
+    },
+  });
 }
 
 // --- Tx replay registry (KV NANOTAB_STATS, key `tx:<hash-lc>`) ---
@@ -457,6 +751,10 @@ export default {
     // Public marketing numbers — no auth, cached 60s.
     if (req.method === 'GET' && pathname === '/stats') {
       return serveStats(req, env);
+    }
+    // CDP-facilitated flagship route (additive; self-settled flow below untouched).
+    if (req.method === 'GET' && pathname === CDP_REPORT_PATH) {
+      return serveCdpReport(req, env, ctx);
     }
     if (!env.ORIGIN_URL || !env.PRICE_USD_CENTS || !env.MERCHANT_WALLET) {
       return Response.json(
