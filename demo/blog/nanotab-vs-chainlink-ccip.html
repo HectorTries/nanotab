@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-0THZ48CWKF"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag("js", new Date());
+gtag("config", "G-0THZ48CWKF");
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NanoTab vs Chainlink CCIP: Which Should You Use for AI Agent Payments? (2026)</title>
+<meta name="description" content="NanoTab vs Chainlink CCIP compared for 2026: collecting per-call USDC from agents vs cross-chain token transfers and messaging. Role, fees, chains, and who each is for.">
+<style>
+:root{--bg:#0a0d14;--fg:#f2f5f9;--mut:#9aa7b8;--acc:#5df2b8;--line:#1c2330;--card:#111623}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,-apple-system,sans-serif;line-height:1.7}
+.wrap{max-width:820px;margin:0 auto;padding:24px 20px 80px}
+nav{display:flex;justify-content:space-between;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}
+nav a{color:var(--mut);text-decoration:none;font-size:14px;margin-left:20px}nav a:hover{color:var(--fg)}
+.brand{font-weight:800;font-size:18px;color:var(--fg);text-decoration:none}
+h1{font-size:32px;margin:40px 0 8px;line-height:1.2}
+h2{font-size:23px;margin:44px 0 8px}
+.date{color:var(--mut);font-size:14px;margin-bottom:8px}
+p,li{color:#cfd8e3;font-size:15.5px}
+code{background:#1a2230;padding:2px 7px;border-radius:6px;font-size:14px;color:var(--acc)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;overflow-x:auto;font-size:14px}
+pre code{background:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:28px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 10px;text-align:left;color:#cfd8e3}
+th{background:var(--card);color:var(--fg)}
+.verdict{background:var(--card);border:1px solid rgba(93,242,184,.3);border-radius:12px;padding:20px 22px;margin:32px 0}
+.verdict p{margin:6px 0}
+.cta{text-align:center;margin:48px 0 16px}
+.cta a{display:inline-block;background:var(--acc);color:#0a0d14;font-weight:800;text-decoration:none;padding:14px 32px;border-radius:10px;font-size:16px}
+.cta a:hover{opacity:.9}
+a{color:var(--acc)}
+footer{margin-top:60px;padding-top:20px;border-top:1px solid var(--line);color:var(--mut);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+footer a{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="Primary">
+<a class="brand" href="/">NanoTab</a>
+<div><a href="/blog/">Blog</a><a href="/#generate">Generator</a><a href="/agents.html">Agents</a><a href="https://github.com/HectorTries/nanotab">GitHub</a></div>
+</nav>
+
+<h1>NanoTab vs Chainlink CCIP: Which Should You Use for AI Agent Payments?</h1>
+<div class="date">30 December 2026 · 6 min read</div>
+
+<p><strong>Should you use NanoTab or Chainlink CCIP for AI agent payments?</strong> If you sell an API and want agents to pay you per call in USDC, use NanoTab. If you need to move tokens or messages <em>between</em> chains, use Chainlink CCIP — NanoTab is the tollbooth that charges for a single HTTP call, CCIP is the cross-chain bridge and postal system underneath, and it never sets a price for your API at all.</p>
+
+<p>Chainlink CCIP (Cross-Chain Interoperability Protocol, live in early access from 2023 and broadly available since 2024) is Chainlink's standard for cross-chain token transfers and arbitrary messaging, secured by minimised-trust execution and a Risk Management Network, and used by banks and tokenization platforms experimenting with multi-chain settlement. NanoTab is a lightweight x402 paywall: wrap any HTTP endpoint so agents pay USDC per call on Base, keep 99.9%, done. Putting them head-to-head on "agent payments" only works once you see they solve a different problem.</p>
+
+<h2>At a glance</h2>
+<table>
+<tr><th></th><th>NanoTab</th><th>Chainlink CCIP</th></tr>
+<tr><td><strong>Role</strong></td><td>Seller side: collect per-call USDC over HTTP</td><td>Infrastructure: transfer tokens and send messages across chains</td></tr>
+<tr><td><strong>Fee</strong></td><td>0.1% self-hosted · 2% via managed gateway</td><td>Per-message / per-transfer network fee (LINK or native token) + destination gas; no % of your API revenue</td></tr>
+<tr><td><strong>Model</strong></td><td>Open-source, self-hostable (MIT)</td><td>Open protocol run by Chainlink DONs; apps integrate via contracts/SDKs</td></tr>
+<tr><td><strong>Settlement</strong></td><td>USDC on Base (x402 protocol), sub-second</td><td>Token moves/locks-and-mints across chains; finality in minutes, varies by lane</td></tr>
+<tr><td><strong>Who initiates</strong></td><td>Your API's buyers: autonomous agents, per request</td><td>Your contracts/users: developers bridging assets or syncing state</td></tr>
+<tr><td><strong>Setup time</strong></td><td>Minutes (one prompt / one config)</td><td>Days: contract integration, lane/token config, testing, gas funding</td></tr>
+<tr><td><strong>MCP-native?</strong></td><td>Yes — MCP server included</td><td>No — a contract-level protocol; no HTTP 402 or MCP paywall</td></tr>
+<tr><td><strong>Best for</strong></td><td>Indie devs selling to agents</td><td>Teams building multi-chain apps, tokenized assets, cross-chain settlement</td></tr>
+<tr><td><strong>Maturity</strong></td><td>Early (live on Base mainnet, 2026)</td><td>Grown (live since 2023/24, major institutional pilots)</td></tr>
+</table>
+
+<h2>Role: the tollbooth vs the bridge</h2>
+<p>NanoTab sits in front of your HTTP endpoint. An agent calls your API, gets back HTTP 402 with payment terms, signs a USDC transfer on Base, retries, and your server returns the response. Pricing, metering, and settlement for <em>that call</em> are the whole product. Nothing moves between chains, because everything happens on Base.</p>
+<p>CCIP sits between blockchains. A source-chain contract calls the CCIP Router, tokens are locked or burned, off-chain nodes reach consensus, and the destination chain mints, releases, or delivers a message. It's excellent at what it's for — moving value and data across networks with Chainlink's security model — but it has no opinion about what your API should cost, who may call it, or whether payment preceded access. If you built a paywall on CCIP you'd have to build the pricing, metering, auth gating, and 402 handshake yourself, then use a bridge to settle. That's a stack, not a substitute.</p>
+
+<h2>Fees: 0.1% of revenue vs a network fee per cross-chain hop</h2>
+<p>NanoTab self-hosted takes 0.1% per payment — a fraction of a cent on a typical $0.05 call — and the managed gateway is 2%. You pay for <em>charging</em>, proportional to what you charge.</p>
+<p>CCIP fees are charged by the network, not as a cut of your product revenue. The fee for a transfer or message is quoted (typically payable in LINK or the source chain's native token) based on the lane, token, message size, and destination gas required to execute on arrival — then you still pay destination-chain gas. For a bridge transfer of a large amount, that can be very reasonable. For a $0.01–$1.00 agent-to-API micropayment at machine speed, the economics invert: cross-chain messaging overhead and multi-minute finality would dwarf the value of the call, and there is no per-leg "cheap on Base only" shortcut, because moving chains is the feature. If the payer already holds USDC on Base — increasingly the default for agent wallets — NanoTab settles in the same block, no bridge involved.</p>
+
+<h2>Single-chain speed vs multi-chain reach</h2>
+<p>This is the honest tradeoff, and CCIP wins its half clearly. NanoTab is USDC-on-Base only, built on the x402 HTTP-402 protocol. One chain, one asset, zero gas for the seller, sub-second settlement. That constraint is deliberate: sellers don't support a matrix of chains and tokens to get paid per call. The cost is equally clear — if your buyers only hold funds or run contracts on Ethereum, Avalanche, or Solana, NanoTab doesn't meet them there today. We'd rather say that plainly than pretend otherwise.</p>
+<p>CCIP exists precisely for that fragmented world: dozens of supported networks, canonical token pools for assets like USDC, rate limits and a Risk Management Network watching for anomalies, and programmable token transfers where logic travels with the value. For a bank moving a tokenized fund across chains, or a protocol synchronising state between deployments, that reach and institutional security review matter enormously. Breadth and assurance, at the price of latency, gas on two chains, and integration weight. Neither half of this tradeoff is "wrong" — they answer different questions.</p>
+
+<h2>Security models: don't confuse them</h2>
+<p>CCIP's security pitch is minimised trust for cross-chain execution: multiple independent Decentralized Oracle Networks, cryptographic verification, and a separate risk network that can pause lanes. That's a serious, audited design for moving assets between sovereign chains, and it's why regulated institutions pilot it.</p>
+<p>NanoTab's surface is much narrower, and deliberately so: a single-chain USDC payment on Base, verified before your handler runs. There's no bridge to hack because there's no bridge. But narrower also means less of everything — no cross-chain guarantees, no institutional audit trail, no token-pool rate limiting. And to be candid about maturity: NanoTab is early (launched 2026), where CCIP has years of production use behind it. If your threat model is "value must safely cross chains," CCIP is in a different league. If it's "only paid requests reach my endpoint," a bridge was never the tool.</p>
+
+<h2>Setup complexity: minutes vs a real integration</h2>
+<p>NanoTab: point it at your HTTP endpoint, generate the x402 middleware, done in minutes. No account, no contract deployment, nothing for buyers to install beyond an agent signer.</p>
+<p>CCIP: choose your lanes and token pools, deploy or integrate Router/OnRamp/OffRamp-facing contracts (or use Chainlink's SDKs and the CCIP documentation's token-transfer flows), fund LINK/gas, handle asynchronous delivery and failure modes on the destination chain, and test across networks. For a team whose product <em>is</em> cross-chain, that's appropriate engineering. For "charge $0.05 per agent API call this afternoon," it's months of prerequisite work before the first paid request.</p>
+
+<h2>Verdict: tollbooth or bridge — different layers, sometimes stacked</h2>
+<div class="verdict">
+<p><strong>Use NanoTab if:</strong> you're selling data, compute, or API access to agents; you want per-call USDC payments live today; you value open-source and self-hosting; fees under 1% matter to you.</p>
+<p><strong>Use Chainlink CCIP if:</strong> you're building a multi-chain application; you need to move tokens or message-passing between networks; you want Chainlink's security model and institutional track record; your users' assets genuinely live on more than one chain.</p>
+<p><strong>Use both if:</strong> NanoTab charges agents per call on Base, and CCIP (or the canonical USDC transfer routes) periodically sweeps or rebalances proceeds to where your treasury actually operates. Tollbooth first, bridge for the treasury run afterwards — complementary layers, not substitutes.</p>
+</div>
+
+<p>The agentic-payments space is early enough that &ldquo;which platform&rdquo; matters less than &ldquo;are you charging agents at all.&rdquo; Pick the layer your problem actually lives in, ship it, iterate. (As of December 2026.)</p>
+
+<div class="cta">
+<a href="/#generate">Turn your API into a paid endpoint →</a>
+</div>
+<p style="text-align:center">Open-source on <a href="https://github.com/HectorTries/nanotab">github.com/HectorTries/nanotab</a> · Live on Base mainnet · More comparisons in the <a href="/blog/">NanoTab blog</a></p>
+
+<footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
+</div>
+</body>
+</html>

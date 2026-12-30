@@ -33,4 +33,5 @@ Template: direct-answer structure (question answered in first 2 sentences → co
 - [x] nanotab-vs-pimlico (published 2026-12-23)
 - [x] nanotab-vs-rainbowkit (published 2026-12-25)
 - [x] nanotab-vs-wagmi (published 2026-12-28)
-- [ ] nanotab-vs-chainlink-ccip (proposed next)
+- [x] nanotab-vs-chainlink-ccip (published 2026-12-30)
+- [ ] nanotab-vs-hyperliquid (proposed next)
