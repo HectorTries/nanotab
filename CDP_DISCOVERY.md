@@ -1,9 +1,59 @@
 # CDP Discovery Runbook — Coinbase Agentic Market indexing
 
-Status (2026-12-30): **CDP keys provided and stored as gateway worker
-secrets; CDP-facilitated flagship route added (undeployed).** Indexing is
-still pending until the gateway deploys and one real paid call settles via
-the CDP Facilitator (see (c)).
+Status (2026-12-30 17:54 GMT): **INDEXED.** Merchant lookup for
+`0xc47b…ef0b` now returns `"total":1` with resource
+`https://gateway.nanotab.dev/cdp/report` (`lastUpdated 2026-12-30T17:50:56Z`,
+minutes after the fixed-payload settle). Search (`query=nanotab`) still
+returned `[]` at 17:54 — search/ranking lags the merchant catalog (docs:
+ranking recomputed on a 6-hour schedule), so re-check search later; the
+merchant record is the indexing proof. Deployed gateway versions:
+`9b485f6d` (discovery fix), `79b81204` (OpenAPI flagship), `8c4ca179`
+(x402list proof route). Validator `valid: true`, all 25 checks pass.
+
+## Diagnosis (2026-12-30): why the first settled payment did not index
+
+The first CDP-settled `/cdp/report` payment (tx
+`0x0fdd…fe2f75`) settled on-chain but merchant lookup stayed `total=0` and
+search for "nanotab" stayed empty. Three defects, all in
+`workers/gateway/src/index.ts`, now fixed:
+
+1. **`Payment-Required` header was raw JSON.** The CDP validator requires
+   standard base64-encoded JSON (`valid_json` preflight: "must be standard
+   base64-encoded JSON"); raw JSON failed that check and cascaded through
+   every later check. Fixed: `headerJson` now base64-encodes (both gateway
+   routes share it). After the fix the validator returns `valid: true`,
+   `simulation.outcome: "accepted"`, all 25 checks PASS (pre-fix: only the
+   first 4 checks passed, the rest failed on header decode; `index: null`
+   in both cases — validation alone never publishes).
+2. **Bazaar extension had `schema` but no `info`.** Indexed resources carry
+   `extensions.bazaar.{info.input{type,method,queryParams|body}, info.output{type,example}}`
+   plus a schema that validates that input. Ours declared only legacy
+   `accepts[].bazaar.inputSchema` + a schema-only extension. Fixed:
+   canonical `{info, schema}` on `/cdp/report` (and the generic gateway
+   route), reused verbatim at settle time.
+3. **Settle payload carried no discovery declaration.** Per Coinbase docs
+   (Troubleshooting discovery): "Include `paymentPayload.extensions.bazaar`
+   and `paymentPayload.resource` when settling. If `bazaar` is missing [from
+   the facilitator's `EXTENSION-RESPONSES` header], discovery was not
+   submitted." Our `facilitatorBody.paymentPayload` sent only
+   `{x402Version, accepted, payload}`. Fixed: server-side canonical
+   `resource` + `extensions.bazaar` injected into `paymentPayload`;
+   verify/settle now log the facilitator's Bazaar status
+   (`success`/`processing`/`rejected` + reason) from `EXTENSION-RESPONSES`.
+
+Also: `/cdp/report` added to the gateway OpenAPI document (`serveOpenApi`)
+with `x-payment-info` $0.01 so OpenAPI-driven directories (x402scan)
+register the flagship, and a secret-only `/.well-known/x402list.txt`
+route added for x402-list domain proof (token in a worker secret, never
+in git). One fresh paid call ($0.01, existing buyer wallet `0x4921…bd89`,
+within the $0.05 cap) settled via CDP after the fix to trigger indexing
+with the corrected payload; docs say indexing then takes up to 15 minutes.
+
+Note: `workers/gateway/test/settlement-failclosed.mjs` still parses the
+`Payment-Required` header as raw JSON (line ~111) and needs a
+base64-decode update to match the corrected header encoding; it also
+requires a separately running `wrangler dev` server. Left untouched per
+this task's touch scope (gateway `src/**` only).
 
 ## (a) Why we are unindexed
 
@@ -43,7 +93,8 @@ wrangler secret put CDP_API_KEY_SECRET
 
 ## (c) Route, steps done, and remaining
 
-Done (2026-12-30, undeployed):
+Done (2026-12-30, deployed — gateway versions `9b485f6d` (discovery fix),
+`79b81204` (OpenAPI flagship path), `8c4ca179` (x402list proof route)):
 
 - Added `GET /cdp/report` on the gateway worker (`workers/gateway/src/index.ts`),
   priced **$0.01 USDC on Base (`eip155:8453`, 10000 units)**, `payTo` =
@@ -62,11 +113,36 @@ Done (2026-12-30, undeployed):
 
 Remaining:
 
-1. Deploy the gateway worker.
-2. Validate: https://agentic.market/validate
-3. Make **one paid call per flagship listing from a production x402
-   client** so the facilitator settles real payments and indexing triggers.
-4. Re-check merchant lookup / search for the wallet and "nanotab".
+1. ~~Deploy the gateway worker.~~ Done (see above).
+2. ~~Validate: https://agentic.market/validate~~ Done via the validation
+   API (`POST /platform/v2/x402/validate`): `valid: true`, all checks pass.
+3. ~~Make one paid call per flagship listing~~ Done for `/cdp/report` with
+   the fixed settle payload ($0.01 CDP-settled). Publish-worker listings
+   still need CDP facilitation per listing to index (out of scope here).
+4. Re-check merchant lookup / search for the wallet and "nanotab"
+   (indexing lags settlement by up to ~15 min; ranking by up to 6 h).
+
+## Directory submissions (2026-12-30)
+
+- **x402scan — submitted.** `POST /api/trpc/public.resources.registerFromOrigin`
+  for origin `https://gateway.nanotab.dev` → `success:true, registered:4,
+  publicCount:0, originId:3643d3b5-…` (OpenAPI-driven; re-registered after
+  adding `/cdp/report` to OpenAPI — still `registered:4, publicCount:0`).
+- **x402-list — already listed, update verified.** Listing
+  `nanotab-gateway` exists since 2026-10-27 (3 endpoints, not including
+  `/cdp/report`); a fresh submit was rejected as duplicate. Update request
+  adding `GET /cdp/report` submitted + domain ownership verified via
+  `/.well-known/x402list.txt` (status `verified`, manual review pending).
+- **Pay.sh — blocked (no PR opened).** Public path is a PR adding
+  `providers/<operator>/<name>/PAY.md` + committed `openapi.json` to
+  `solana-foundation/pay-skills` (fork `HectorTries/pay-skills` created,
+  nothing pushed). Local `pay catalog check` BLOCKs the provider:
+  `zero Solana-compatible gates` — Base (`eip155:8453`) 402s probe as
+  `unknown_protocol`. Needs a Solana-compatible gate to list.
+- **Ampersend discover — no public form.** `app.ampersend.ai/discover` has
+  no no-auth submit form/API found; its catalog is sourced from the CDP
+  catalog, so Agentic Market indexing (above) is the path in. Outreach
+  channels are Telegram/X only.
 
 Do not fake indexing or settlement without real CDP-settled payments.
 
@@ -74,6 +150,9 @@ Do not fake indexing or settlement without real CDP-settled payments.
 
 - Flagship listings priced **$0.01–$0.05** (low friction for first paid calls).
 - Earn **distinct-payer paid calls inside 30 days** (ranking rewards recent,
-  diverse payers, not raw volume from one wallet).
+  diverse payers, not raw volume from one wallet). A second distinct-payer
+  call helps ranking (not indexing — already indexed), but the fresh wallet
+  `0x591A…F487` holds $0 and needs Hector to fund it first; not funded here.
+  Total spend this session: $0.01 (one re-settle with the fixed payload).
 - List on third-party directories: **x402scan**, **pay.sh**,
   **app.ampersend.ai/discover**, **x402-list.com**.

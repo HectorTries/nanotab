@@ -79,6 +79,7 @@ interface Env {
   TYPESAFE_API_KEY?: string; // TypeSafe API key (wrangler secret ONLY) — Jev risk gate
   CDP_API_KEY_ID?: string; // CDP Facilitator API key ID (wrangler secret) — GET /cdp/report only
   CDP_API_KEY_SECRET?: string; // CDP Facilitator API key secret (wrangler secret ONLY, never committed)
+  X402LIST_TOKEN?: string; // x402-list domain-proof token (wrangler secret ONLY, never committed)
 }
 
 // Verify logic (proof checks, fee math, constants) lives in the shared
@@ -118,21 +119,32 @@ function paymentRequiredBody(req: Request, env: Env) {
     required: [],
   };
   const bazaarSchema = {
-    schema: {
-      properties: {
-        input: { properties: { body: inputBody, queryParams: inputBody } },
-        output: {
-          properties: {
-            example: {
-              type: 'object',
-              example: {
-                content: '{"result":"Sample JSON content returned after payment."}',
-                mimeType: 'application/json',
-              },
-            },
-          },
+    info: {
+      input: { type: 'http', method: 'GET', queryParams: {} },
+      output: {
+        type: 'json',
+        example: {
+          content: '{"result":"Sample JSON content returned after payment."}',
+          mimeType: 'application/json',
         },
       },
+    },
+    schema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      properties: {
+        input: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', const: 'http' },
+            method: { type: 'string', enum: ['GET'] },
+            queryParams: { type: 'object', properties: { path: { type: 'string' }, method: { type: 'string' } } },
+          },
+          required: ['type', 'method'],
+        },
+        output: { type: 'object' },
+      },
+      required: ['input'],
     },
   };
   const bazaar = { inputSchema: inputBody }; // legacy alias (some clients read accepts[].bazaar.inputSchema)
@@ -161,10 +173,12 @@ function paymentRequiredBody(req: Request, env: Env) {
   };
 }
 
-// ASCII-safe JSON for header values (ByteString): escape non-ASCII as
-// \uXXXX so JSON.parse recovers the exact body while headers stay valid.
+// Payment-Required values are standard base64-encoded JSON (x402 v2): the
+// CDP validator/indexer base64-decodes the header, so raw JSON fails its
+// valid_json preflight and discovery never sees the body. Escape non-ASCII
+// as \uXXXX first so btoa (Latin1-only) stays valid.
 function headerJson(v: unknown): string {
-  return JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return btoa(JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
 }
 
 // 402 response whose Payment-Required header mirrors the 402 body exactly
@@ -308,7 +322,7 @@ async function cdpJwt(env: Env, path: string): Promise<string> {
   return `${input}.${b64urlEncode(sig)}`;
 }
 
-async function cdpFacilitator(env: Env, path: string, body: unknown): Promise<{ status: number; json: any }> {
+async function cdpFacilitator(env: Env, path: string, body: unknown): Promise<{ status: number; json: any; extensions?: any }> {
   const token = await cdpJwt(env, path);
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 20000);
@@ -324,7 +338,15 @@ async function cdpFacilitator(env: Env, path: string, body: unknown): Promise<{ 
   const text = await res.text();
   let json: any = null;
   try { json = JSON.parse(text); } catch { json = null; }
-  return { status: res.status, json };
+  // EXTENSION-RESPONSES (base64 JSON) reports Bazaar discovery outcome per
+  // CDP docs (success/processing/rejected + rejectedReason); missing bazaar
+  // means discovery was not submitted with the payment.
+  let extensions: any = undefined;
+  const extHeader = res.headers.get('extension-responses');
+  if (extHeader) {
+    try { extensions = JSON.parse(new TextDecoder().decode(b64ToBytes(extHeader))); } catch { extensions = undefined; }
+  }
+  return { status: res.status, json, extensions };
 }
 
 function decodeCdpPaymentPayload(header: string): any {
@@ -350,26 +372,54 @@ function cdpReportRequirements(env: Env) {
   };
 }
 
-function cdpReportBody(env: Env) {
-  // Mirror paymentRequiredBody's bazaar shape, with a populated output example.
-  const bazaarSchema = {
-    schema: {
-      properties: {
-        input: { properties: { body: CDP_REPORT_INPUT_SCHEMA, queryParams: CDP_REPORT_INPUT_SCHEMA } },
-        output: {
-          properties: {
-            example: {
-              type: 'object',
-              example: {
-                report: 'Sample research report: Base mainnet USDC settlement activity summary.',
-                provider: 'NanoTab',
-              },
+// Canonical Bazaar declaration ({info, schema}): info.input carries a
+// concrete example the indexer replays for its 402 probe, and schema must
+// validate that input (type/method/queryParams). Reused verbatim in the
+// 402 body and in paymentPayload.extensions.bazaar at settle time — CDP
+// only indexes discovery metadata that arrives inside the paid request.
+const CDP_REPORT_BAZAAR = {
+  info: {
+    input: { type: 'http', method: 'GET', queryParams: { topic: 'Base mainnet USDC settlement activity' } },
+    output: {
+      type: 'json',
+      example: {
+        report: 'Sample research report: Base mainnet USDC settlement activity summary.',
+        provider: 'NanoTab',
+      },
+    },
+  },
+  schema: {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'object',
+    properties: {
+      input: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', const: 'http' },
+          method: { type: 'string', enum: ['GET'] },
+          queryParams: {
+            type: 'object',
+            properties: {
+              topic: { type: 'string', description: 'Report topic (optional query parameter)' },
             },
           },
         },
+        required: ['type', 'method'],
+      },
+      output: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', const: 'json' },
+          example: { type: 'object' },
+        },
       },
     },
-  };
+    required: ['input'],
+  },
+};
+
+function cdpReportBody(env: Env) {
+  const bazaarSchema = CDP_REPORT_BAZAAR;
   return {
     x402Version: 2,
     resource: { url: CDP_REPORT_URL, description: CDP_REPORT_DESC, mimeType: 'application/json' },
@@ -412,13 +462,18 @@ async function serveCdpReport(req: Request, env: Env, ctx?: ExecutionContext): P
     x402Version: 2,
     paymentPayload: {
       x402Version: 2,
+      resource: { url: CDP_REPORT_URL, description: CDP_REPORT_DESC, mimeType: 'application/json' },
       accepted: cdpRequirements,
       payload: paymentPayload?.payload,
+      // Discovery declaration must ride inside the paid request (CDP docs:
+      // "Include paymentPayload.extensions.bazaar and paymentPayload.resource
+      // when settling"); without it the facilitator indexes nothing.
+      extensions: { bazaar: CDP_REPORT_BAZAAR },
     },
     paymentRequirements: cdpRequirements,
   };
 
-  let verify: { status: number; json: any };
+  let verify: { status: number; json: any; extensions?: any };
   try {
     verify = await cdpFacilitator(env, CDP_VERIFY_PATH, facilitatorBody);
   } catch (e) {
@@ -429,6 +484,7 @@ async function serveCdpReport(req: Request, env: Env, ctx?: ExecutionContext): P
     console.log(`[nanotab-gw][cdp] verify HTTP ${verify.status} for ${CDP_REPORT_PATH}`);
     return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
   }
+  console.log(`[nanotab-gw][cdp] verify bazaar=${JSON.stringify(verify.extensions?.bazaar ?? null)} for ${CDP_REPORT_PATH}`);
   if (!verify.json.isValid) {
     const reason = verify.json.invalidReason || verify.json.invalidMessage || 'payment_invalid';
     console.log(`[nanotab-gw][cdp] verify rejected ${CDP_REPORT_PATH}: ${reason}`);
@@ -443,7 +499,7 @@ async function serveCdpReport(req: Request, env: Env, ctx?: ExecutionContext): P
   // Settle BEFORE responding: the report bytes are sent only after the
   // facilitator confirms on-chain settlement. A settle failure here is
   // logged loudly and fails closed (402/502) — never fake success.
-  let settle: { status: number; json: any };
+  let settle: { status: number; json: any; extensions?: any };
   try {
     settle = await cdpFacilitator(env, CDP_SETTLE_PATH, facilitatorBody);
   } catch (e) {
@@ -456,7 +512,7 @@ async function serveCdpReport(req: Request, env: Env, ctx?: ExecutionContext): P
     return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
   }
   const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
-  console.log(`[nanotab-gw][cdp] settled $0.01 for ${CDP_REPORT_PATH}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'}`);
+  console.log(`[nanotab-gw][cdp] settled $0.01 for ${CDP_REPORT_PATH}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'} bazaar=${JSON.stringify(settle.extensions?.bazaar ?? null)}`);
   recordPaidCall(ctx, env, BigInt(CDP_REPORT_PRICE_UNITS));
   const paymentResponse = {
     success: true,
@@ -542,6 +598,22 @@ function serveOpenApi(req: Request, env: Env): Response {
             },
             responses: {
               '200': { description: 'Proxied origin response' },
+              '402': { description: 'Payment Required' },
+            },
+          },
+        },
+        '/cdp/report': {
+          get: {
+            summary: 'Sample research report (CDP-facilitated, $0.01)',
+            parameters: [
+              { name: 'topic', in: 'query', required: false, schema: { type: 'string' } },
+            ],
+            'x-payment-info': {
+              price: { mode: 'fixed', currency: 'USD', amount: '0.01' },
+              protocols: [{ x402: {} }],
+            },
+            responses: {
+              '200': { description: 'Sample research report JSON' },
               '402': { description: 'Payment Required' },
             },
           },
@@ -744,6 +816,12 @@ export default {
     const pathname = new URL(req.url).pathname;
     if (req.method === 'GET' && pathname === '/.well-known/x402') {
       return serveWellKnown(req, env);
+    }
+    // x402-list ownership-proof file (token lives only in a worker secret).
+    if (req.method === 'GET' && pathname === '/.well-known/x402list.txt') {
+      return env.X402LIST_TOKEN
+        ? new Response(env.X402LIST_TOKEN + '\n', { headers: { 'content-type': 'text/plain' } })
+        : new Response('not configured', { status: 404 });
     }
     if (req.method === 'GET' && pathname === '/openapi.json') {
       return serveOpenApi(req, env);
