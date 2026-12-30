@@ -80,6 +80,7 @@ interface Env {
   CDP_API_KEY_ID?: string; // CDP Facilitator API key ID (wrangler secret) — GET /cdp/report only
   CDP_API_KEY_SECRET?: string; // CDP Facilitator API key secret (wrangler secret ONLY, never committed)
   X402LIST_TOKEN?: string; // x402-list domain-proof token (wrangler secret ONLY, never committed)
+  COMPANIES_HOUSE_API_KEY?: string; // Companies House API key (wrangler secret ONLY) — /companieshouse/* routes; unset = fail closed (503)
 }
 
 // Verify logic (proof checks, fee math, constants) lives in the shared
@@ -355,21 +356,54 @@ function decodeCdpPaymentPayload(header: string): any {
   return JSON.parse(new TextDecoder().decode(b64ToBytes(trimmed)));
 }
 
-function cdpReportRequirements(env: Env) {
+// Generic CDP route config: one builder for every CDP-facilitated route
+// (flagship /cdp/report + /companieshouse/*). `bazaar` is the canonical
+// {info, schema} reused verbatim in the 402 body and the settle payload.
+interface CdpRouteConfig {
+  url: string;
+  amountUnits: string;
+  description: string;
+  inputSchema: unknown;
+  bazaar: unknown;
+}
+
+function cdpRequirements(env: Env, cfg: CdpRouteConfig) {
   return {
     scheme: 'exact',
     network: NANOTAB_NETWORK_CAIP2,
-    amount: CDP_REPORT_PRICE_UNITS,
-    maxAmountRequired: CDP_REPORT_PRICE_UNITS,
+    amount: cfg.amountUnits,
+    maxAmountRequired: cfg.amountUnits,
     asset: USDC_BASE_MAINNET,
     payTo: env.MERCHANT_WALLET,
     maxTimeoutSeconds: 300,
-    description: CDP_REPORT_DESC,
+    description: cfg.description,
     mimeType: 'application/json',
-    bazaar: { inputSchema: CDP_REPORT_INPUT_SCHEMA },
+    bazaar: { inputSchema: cfg.inputSchema },
     // EIP-712 USDC name/version so x402 clients can build exact authorizations.
     extra: { name: 'USD Coin', version: '2' },
   };
+}
+
+function cdpRouteBody(env: Env, cfg: CdpRouteConfig) {
+  return {
+    x402Version: 2,
+    resource: { url: cfg.url, description: cfg.description, mimeType: 'application/json' },
+    accepts: [cdpRequirements(env, cfg)],
+    extensions: { bazaar: cfg.bazaar },
+  };
+}
+
+function cdpRoutePaymentRequiredResponse(env: Env, cfg: CdpRouteConfig, extra?: { error?: string; code?: string }): Response {
+  const body = {
+    ...cdpRouteBody(env, cfg),
+    ...(extra?.error ? { error: extra.error } : {}),
+    ...(extra?.code ? { code: extra.code } : {}),
+  };
+  return Response.json(body, { status: 402, headers: { 'Payment-Required': headerJson(body) } });
+}
+
+function cdpReportRequirements(env: Env) {
+  return cdpRequirements(env, cdpReportConfig());
 }
 
 // Canonical Bazaar declaration ({info, schema}): info.input carries a
@@ -428,23 +462,22 @@ const CDP_REPORT_BAZAAR = {
   },
 };
 
-function cdpReportBody(env: Env) {
-  const bazaarSchema = CDP_REPORT_BAZAAR;
+function cdpReportConfig(): CdpRouteConfig {
   return {
-    x402Version: 2,
-    resource: { url: CDP_REPORT_URL, description: CDP_REPORT_DESC, mimeType: 'application/json' },
-    accepts: [cdpReportRequirements(env)],
-    extensions: { bazaar: bazaarSchema },
+    url: CDP_REPORT_URL,
+    amountUnits: CDP_REPORT_PRICE_UNITS,
+    description: CDP_REPORT_DESC,
+    inputSchema: CDP_REPORT_INPUT_SCHEMA,
+    bazaar: CDP_REPORT_BAZAAR,
   };
 }
 
+function cdpReportBody(env: Env) {
+  return cdpRouteBody(env, cdpReportConfig());
+}
+
 function cdpPaymentRequiredResponse(env: Env, extra?: { error?: string; code?: string }): Response {
-  const body = {
-    ...cdpReportBody(env),
-    ...(extra?.error ? { error: extra.error } : {}),
-    ...(extra?.code ? { code: extra.code } : {}),
-  };
-  return Response.json(body, { status: 402, headers: { 'Payment-Required': headerJson(body) } });
+  return cdpRoutePaymentRequiredResponse(env, cdpReportConfig(), extra);
 }
 
 // Live Base snapshot for /cdp/report: measured chain fields only (block
@@ -613,6 +646,433 @@ async function serveCdpReport(req: Request, env: Env, ctx?: ExecutionContext): P
   });
 }
 
+// --- CDP-facilitated Companies House (UK) utility routes ---
+// LICENCE GATE: this build is gated on confirming Companies House reuse
+// terms before external sales (developer hub:
+// https://developer.company-information.service.gov.uk/ ). Until Hector
+// confirms the reuse terms, these routes are internal/test only — with no
+// API key set they fail closed (503) and never issue a payment challenge.
+// Guardrails: snapshot + filing-history ONLY — never officers/PSC endpoints
+// (personal data). CH states it does not check the accuracy of filed
+// information; we surface retrieved_at timestamps and never guarantee
+// accuracy. Upstream quota is 600 requests / 5 min per key (developer
+// guidelines), so responses are cached aggressively (Cache API, 3600s) —
+// the cache IS the margin protecting that shared quota.
+// Settlement mirrors serveCdpReport exactly: CDP verify -> build content
+// (cache or one upstream call) -> CDP settle -> serve. Content is built
+// after verify but before settle, so an upstream failure returns its error
+// WITHOUT taking settlement; replay protection is the facilitator's
+// (verified payloads are single-use), stats mirror the flagship shape.
+const CH_API_BASE = 'https://api.company-information.service.gov.uk';
+const CH_SNAPSHOT_PATH = '/companieshouse/snapshot';
+const CH_CHANGES_PATH = '/companieshouse/changes';
+const CH_SNAPSHOT_URL = 'https://gateway.nanotab.dev/companieshouse/snapshot';
+const CH_CHANGES_URL = 'https://gateway.nanotab.dev/companieshouse/changes';
+const CH_SNAPSHOT_PRICE_UNITS = '50000'; // $0.05 USDC (6 decimals)
+const CH_CHANGES_PRICE_UNITS = '100000'; // $0.10 USDC (6 decimals)
+const CH_SNAPSHOT_DESC = 'NanoTab: Companies House company profile snapshot (CDP-facilitated)';
+const CH_CHANGES_DESC = 'NanoTab: Companies House filing-history changes since a date (CDP-facilitated)';
+const CH_COMPANY_NUMBER_RE = /^(\d{8}|[A-Z]{2}\d{6})$/;
+const CH_CACHE_TTL_S = 3600;
+const CH_COMPANY_NUMBER_DESC = 'Companies House company number (8 characters: 8 digits, or 2 letters followed by 6 digits)';
+const CH_SNAPSHOT_INPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    companyNumber: { type: 'string', pattern: '^[0-9A-Z]{8}$', description: CH_COMPANY_NUMBER_DESC },
+  },
+  required: ['companyNumber'],
+};
+const CH_CHANGES_INPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    companyNumber: { type: 'string', pattern: '^[0-9A-Z]{8}$', description: CH_COMPANY_NUMBER_DESC },
+    since: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Earliest filing date to include, YYYY-MM-DD (optional; default 90 days ago)' },
+  },
+  required: ['companyNumber'],
+};
+
+const CH_SNAPSHOT_BAZAAR = {
+  info: {
+    title: 'Companies House company snapshot',
+    description: CH_SNAPSHOT_DESC,
+    seller: 'NanoTab',
+    input: { type: 'http', method: 'GET', queryParams: { companyNumber: '00000001' } },
+    output: {
+      type: 'json',
+      example: {
+        company_number: '00000001',
+        company_name: 'SAMPLE LIMITED',
+        company_status: 'active',
+        type: 'ltd',
+        date_of_creation: '2000-01-01',
+        dissolution_date: null,
+        registered_office_address: { address_line_1: '1 Sample Street', locality: 'London', postal_code: 'SW1A 1AA', country: 'United Kingdom' },
+        sic_codes: ['68100'],
+        accounts: { next_accounts_due: '2027-01-01', overdue: false },
+        confirmation_statement: { next_due: '2027-01-15', overdue: false },
+        is_disolved: false,
+        risk_flags: [],
+        retrieved_at: '2026-12-30T00:00:00.000Z',
+        source: 'Companies House',
+      },
+    },
+  },
+  schema: {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'object',
+    properties: {
+      input: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', const: 'http' },
+          method: { type: 'string', enum: ['GET'] },
+          queryParams: {
+            type: 'object',
+            properties: {
+              companyNumber: { type: 'string', pattern: '^[0-9A-Z]{8}$', description: CH_COMPANY_NUMBER_DESC },
+            },
+            required: ['companyNumber'],
+          },
+        },
+        required: ['type', 'method'],
+      },
+      output: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', const: 'json' },
+          example: { type: 'object' },
+        },
+      },
+    },
+    required: ['input'],
+  },
+};
+
+const CH_CHANGES_BAZAAR = {
+  info: {
+    title: 'Companies House filing-history changes',
+    description: CH_CHANGES_DESC,
+    seller: 'NanoTab',
+    input: { type: 'http', method: 'GET', queryParams: { companyNumber: '00000001', since: '2026-10-01' } },
+    output: {
+      type: 'json',
+      example: {
+        company_number: '00000001',
+        since: '2026-10-01',
+        count: 1,
+        items: [
+          { date: '2026-12-01', type: 'AA', description: 'Full accounts made up to 31 December 2025', transaction_id: 'MzAwMDAwMDAwMWE' },
+        ],
+        retrieved_at: '2026-12-30T00:00:00.000Z',
+        source: 'Companies House',
+      },
+    },
+  },
+  schema: {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'object',
+    properties: {
+      input: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', const: 'http' },
+          method: { type: 'string', enum: ['GET'] },
+          queryParams: {
+            type: 'object',
+            properties: {
+              companyNumber: { type: 'string', pattern: '^[0-9A-Z]{8}$', description: CH_COMPANY_NUMBER_DESC },
+              since: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Earliest filing date to include, YYYY-MM-DD (optional; default 90 days ago)' },
+            },
+            required: ['companyNumber'],
+          },
+        },
+        required: ['type', 'method'],
+      },
+      output: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', const: 'json' },
+          example: { type: 'object' },
+        },
+      },
+    },
+    required: ['input'],
+  },
+};
+
+function chSnapshotConfig(): CdpRouteConfig {
+  return { url: CH_SNAPSHOT_URL, amountUnits: CH_SNAPSHOT_PRICE_UNITS, description: CH_SNAPSHOT_DESC, inputSchema: CH_SNAPSHOT_INPUT_SCHEMA, bazaar: CH_SNAPSHOT_BAZAAR };
+}
+
+function chChangesConfig(): CdpRouteConfig {
+  return { url: CH_CHANGES_URL, amountUnits: CH_CHANGES_PRICE_UNITS, description: CH_CHANGES_DESC, inputSchema: CH_CHANGES_INPUT_SCHEMA, bazaar: CH_CHANGES_BAZAAR };
+}
+
+function normalizeCompanyNumber(raw: string | null): string | null {
+  const n = (raw ?? '').trim().toUpperCase();
+  return CH_COMPANY_NUMBER_RE.test(n) ? n : null;
+}
+
+function chIsDissolved(json: any): boolean {
+  return Boolean(json?.dissolution_date) || json?.company_status === 'dissolved' || json?.company_status_detail === 'dissolved';
+}
+
+// Derived honestly from upstream fields only: dissolution evidence,
+// upstream overdue booleans, and company_status_detail === 'dormant'.
+function chRiskFlags(json: any): string[] {
+  const flags: string[] = [];
+  if (chIsDissolved(json)) flags.push('dissolved');
+  if (json?.accounts?.overdue === true) flags.push('accounts_overdue');
+  if (json?.confirmation_statement?.overdue === true) flags.push('confirmation_overdue');
+  if (json?.company_status_detail === 'dormant') flags.push('dormant');
+  return flags;
+}
+
+function normaliseChSnapshot(json: any, companyNumber: string) {
+  return {
+    company_number: typeof json?.company_number === 'string' && json.company_number ? json.company_number : companyNumber,
+    company_name: json?.company_name ?? null,
+    company_status: json?.company_status ?? null,
+    type: json?.type ?? null,
+    date_of_creation: json?.date_of_creation ?? null,
+    dissolution_date: json?.dissolution_date ?? null,
+    registered_office_address: json?.registered_office_address ?? null,
+    sic_codes: Array.isArray(json?.sic_codes) ? json.sic_codes : [],
+    accounts: {
+      next_accounts_due: json?.accounts?.next_accounts_due ?? null,
+      overdue: json?.accounts?.overdue === true,
+    },
+    confirmation_statement: {
+      next_due: json?.confirmation_statement?.next_due ?? null,
+      overdue: json?.confirmation_statement?.overdue === true,
+    },
+    is_disolved: chIsDissolved(json),
+    risk_flags: chRiskFlags(json),
+    retrieved_at: new Date().toISOString(),
+    source: 'Companies House',
+  };
+}
+
+function normaliseChChanges(json: any, companyNumber: string, since: string) {
+  const items = (Array.isArray(json?.items) ? json.items : [])
+    .filter((it: any) => typeof it?.date === 'string' && it.date.slice(0, 10) >= since)
+    .slice(0, 50)
+    .map((it: any) => ({
+      date: it.date,
+      type: it.type ?? null,
+      description: it.description ?? null,
+      transaction_id: it.transaction_id ?? null,
+    }));
+  return {
+    company_number: companyNumber,
+    since,
+    count: items.length,
+    items,
+    retrieved_at: new Date().toISOString(),
+    source: 'Companies House',
+  };
+}
+
+type ChUpstreamResult = { ok: true; json: any } | { ok: false; status: number; error: string };
+
+// One upstream call per paid request (snapshot = 1, changes = 1 with
+// items_per_page=50, no pagination loop). Basic auth built server-side
+// only; the key is never logged or echoed.
+async function chUpstreamJson(env: Env, path: string): Promise<ChUpstreamResult> {
+  const key = (env.COMPANIES_HOUSE_API_KEY ?? '').trim();
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 8000);
+  let res: Response;
+  try {
+    res = await fetch(`${CH_API_BASE}${path}`, {
+      method: 'GET',
+      headers: { authorization: `Basic ${btoa(`${key}:`)}`, accept: 'application/json' },
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    console.error(`[nanotab-gw][ch] upstream fetch failed path=${path}: ${(e as Error).message}`);
+    return { ok: false, status: 502, error: 'upstream_unavailable' };
+  } finally { clearTimeout(t); }
+  if (res.status === 404) {
+    console.error(`[nanotab-gw][ch] upstream 404 path=${path} (company not found)`);
+    return { ok: false, status: 404, error: 'company_not_found' };
+  }
+  if (res.status === 429) {
+    console.error(`[nanotab-gw][ch] upstream 429 path=${path} (quota 600 req/5min exceeded)`);
+    return { ok: false, status: 502, error: 'upstream_rate_limited' };
+  }
+  if (res.status < 200 || res.status >= 300) {
+    console.error(`[nanotab-gw][ch] upstream HTTP ${res.status} path=${path}`);
+    return { ok: false, status: 502, error: 'upstream_unavailable' };
+  }
+  try {
+    return { ok: true, json: await res.json() };
+  } catch {
+    console.error(`[nanotab-gw][ch] upstream invalid JSON path=${path}`);
+    return { ok: false, status: 502, error: 'upstream_unavailable' };
+  }
+}
+
+function chCache(): any {
+  try { return (globalThis as any).caches?.default ?? null; } catch { return null; }
+}
+
+function chCacheKey(cfg: CdpRouteConfig, companyNumber: string, since: string | null): Request {
+  const qs = since ? `?company_number=${companyNumber}&since=${since}` : `?company_number=${companyNumber}`;
+  return new Request(`${cfg.url}${qs}`);
+}
+
+async function serveCompaniesHouse(req: Request, env: Env, ctx: ExecutionContext | undefined, kind: 'snapshot' | 'changes'): Promise<Response> {
+  const cfg = kind === 'snapshot' ? chSnapshotConfig() : chChangesConfig();
+  const url = new URL(req.url);
+  // Input validation BEFORE any payment challenge (cheap on the probe too).
+  const companyNumber = normalizeCompanyNumber(url.searchParams.get('company_number'));
+  if (!companyNumber) {
+    return Response.json({ error: 'invalid_company_number' }, { status: 400 });
+  }
+  let since: string | null = null;
+  if (kind === 'changes') {
+    const rawSince = url.searchParams.get('since');
+    if (rawSince !== null && rawSince.trim() !== '') {
+      const s = rawSince.trim();
+      const d = new Date(`${s}T00:00:00Z`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) {
+        return Response.json({ error: 'invalid_since' }, { status: 400 });
+      }
+      since = s;
+    }
+    if (since === null) since = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
+  }
+  // FAIL-CLOSED config gate BEFORE issuing a payment challenge: never take
+  // money for a delivery we cannot make.
+  if (!(env.COMPANIES_HOUSE_API_KEY ?? '').trim()) {
+    return Response.json({ error: 'companieshouse_not_configured' }, { status: 503 });
+  }
+  if (!env.CDP_API_KEY_ID || !env.CDP_API_KEY_SECRET) {
+    return Response.json({ error: 'cdp_not_configured' }, { status: 503 });
+  }
+  if (!env.MERCHANT_WALLET) {
+    return Response.json({ error: 'misconfigured: MERCHANT_WALLET not set' }, { status: 500 });
+  }
+  const header = req.headers.get('PAYMENT-SIGNATURE') ?? req.headers.get('X-Payment');
+  if (!header) return cdpRoutePaymentRequiredResponse(env, cfg);
+
+  let paymentPayload: any;
+  try {
+    paymentPayload = decodeCdpPaymentPayload(header);
+  } catch {
+    return cdpRoutePaymentRequiredResponse(env, cfg, { error: 'malformed payment payload', code: 'payment_invalid' });
+  }
+  // Server-side canonical requirements (same rule as /cdp/report): the
+  // buyer's accepted block is never trusted; ours is injected verbatim.
+  const requirements = cdpRequirements(env, cfg);
+  const facilitatorBody = {
+    x402Version: 2,
+    paymentPayload: {
+      x402Version: 2,
+      resource: { url: cfg.url, description: cfg.description, mimeType: 'application/json' },
+      accepted: requirements,
+      payload: paymentPayload?.payload,
+      extensions: { bazaar: cfg.bazaar },
+    },
+    paymentRequirements: requirements,
+  };
+
+  let verify: { status: number; json: any; extensions?: any };
+  try {
+    verify = await cdpFacilitator(env, CDP_VERIFY_PATH, facilitatorBody);
+  } catch (e) {
+    console.log(`[nanotab-gw][ch] verify request failed for ${cfg.url}: ${(e as Error).message}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  if (verify.status < 200 || verify.status >= 300 || !verify.json) {
+    console.log(`[nanotab-gw][ch] verify HTTP ${verify.status} for ${cfg.url}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  console.log(`[nanotab-gw][ch] verify bazaar=${JSON.stringify(verify.extensions?.bazaar ?? null)} for ${cfg.url}`);
+  if (!verify.json.isValid) {
+    const reason = verify.json.invalidReason || verify.json.invalidMessage || 'payment_invalid';
+    console.log(`[nanotab-gw][ch] verify rejected ${cfg.url}: ${reason}`);
+    return cdpRoutePaymentRequiredResponse(env, cfg, { error: String(reason), code: 'payment_invalid' });
+  }
+
+  // Content AFTER verify, BEFORE settle (flagship ordering): cache first
+  // (protects the shared upstream quota); on a miss exactly one upstream
+  // call. Upstream failure returns its error WITHOUT settling — never
+  // serve stale/fake data as success.
+  const cache = chCache();
+  const cacheKey = chCacheKey(cfg, companyNumber, kind === 'changes' ? since : null);
+  let content: any = null;
+  let cacheStatus: 'HIT' | 'MISS' = 'MISS';
+  if (cache) {
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        const cached = await hit.json().catch(() => null);
+        if (cached) { content = cached; cacheStatus = 'HIT'; }
+      }
+    } catch { /* cache read is best-effort; fall through to upstream */ }
+  }
+  if (!content) {
+    const upstreamPath = kind === 'snapshot'
+      ? `/company/${companyNumber}`
+      : `/company/${companyNumber}/filing-history?start_index=0&items_per_page=50`;
+    const up = await chUpstreamJson(env, upstreamPath);
+    if (!up.ok) {
+      console.error(`[nanotab-gw][ch] content unavailable url=${cfg.url} company=${companyNumber} error=${up.error} http=${up.status} — NOT settling`);
+      return Response.json({ error: up.error }, { status: up.status });
+    }
+    content = kind === 'snapshot'
+      ? normaliseChSnapshot(up.json, companyNumber)
+      : normaliseChChanges(up.json, companyNumber, since as string);
+  }
+
+  let settle: { status: number; json: any; extensions?: any };
+  try {
+    settle = await cdpFacilitator(env, CDP_SETTLE_PATH, facilitatorBody);
+  } catch (e) {
+    console.error(`[nanotab-gw][ch] SETTLEMENT FAILED (verify ok, settle request error) for ${cfg.url} payer=${verify.json.payer ?? 'unknown'}: ${(e as Error).message} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  if (settle.status < 200 || settle.status >= 300 || !settle.json?.success) {
+    const reason = settle.json?.errorReason || settle.json?.errorMessage || `http-${settle.status}`;
+    console.error(`[nanotab-gw][ch] SETTLEMENT FAILED (verify ok) for ${cfg.url} payer=${verify.json.payer ?? 'unknown'} reason=${reason} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
+  console.log(`[nanotab-gw][ch] settled $${(Number(cfg.amountUnits) / 1e6).toFixed(2)} for ${cfg.url}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'} bazaar=${JSON.stringify(settle.extensions?.bazaar ?? null)}`);
+  recordPaidCall(ctx, env, BigInt(cfg.amountUnits));
+  const paymentResponse = {
+    success: true,
+    transaction: txHash,
+    network: settle.json.network ?? NANOTAB_NETWORK_CAIP2,
+    payer: settle.json.payer ?? verify.json.payer ?? '',
+  };
+  const res = Response.json(content, {
+    headers: {
+      'access-control-allow-origin': '*',
+      'Payment-Response': btoa(JSON.stringify(paymentResponse)),
+      'x-nanotab': 'settled-cdp',
+      'x-nanotab-settle': `cdp facilitator tx=${txHash}`,
+      'cache-control': `public, max-age=${CH_CACHE_TTL_S}`,
+      'x-nanotab-cache': cacheStatus,
+    },
+  });
+  // Store only the 200 content (no per-buyer payment headers) for future
+  // paid requests; payment still happens on every request.
+  if (cacheStatus === 'MISS' && cache) {
+    const storeRes = Response.json(content, {
+      headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${CH_CACHE_TTL_S}` },
+    });
+    const putP: Promise<unknown> = Promise.resolve(cache.put(cacheKey, storeRes)).catch(() => {});
+    try {
+      if (ctx?.waitUntil) ctx.waitUntil(putP);
+      else await putP;
+    } catch { /* cache write is best-effort */ }
+  }
+  return res;
+}
+
 // --- Tx replay registry (KV NANOTAB_STATS, key `tx:<hash-lc>`) ---
 // One on-chain payment unlocks exactly one proxied call. Checked before
 // serving, written only after verifyBuyerTx succeeds. ~90d TTL. When the
@@ -698,6 +1158,47 @@ function serveOpenApi(req: Request, env: Env): Response {
             responses: {
               '200': { description: 'Live Base snapshot JSON' },
               '402': { description: 'Payment Required' },
+            },
+          },
+        },
+        '/companieshouse/snapshot': {
+          get: {
+            summary: 'Companies House company profile snapshot (CDP-facilitated, $0.05)',
+            parameters: [
+              { name: 'company_number', in: 'query', required: true, schema: { type: 'string', pattern: '^(\\d{8}|[A-Z]{2}\\d{6})$' } },
+            ],
+            'x-payment-info': {
+              price: { mode: 'fixed', currency: 'USD', amount: '0.05' },
+              protocols: [{ x402: {} }],
+            },
+            responses: {
+              '200': { description: 'Normalised company profile JSON' },
+              '400': { description: 'Invalid company_number' },
+              '402': { description: 'Payment Required' },
+              '404': { description: 'Company not found' },
+              '502': { description: 'Upstream unavailable' },
+              '503': { description: 'Companies House not configured' },
+            },
+          },
+        },
+        '/companieshouse/changes': {
+          get: {
+            summary: 'Companies House filing-history changes since a date (CDP-facilitated, $0.10)',
+            parameters: [
+              { name: 'company_number', in: 'query', required: true, schema: { type: 'string', pattern: '^(\\d{8}|[A-Z]{2}\\d{6})$' } },
+              { name: 'since', in: 'query', required: false, schema: { type: 'string', format: 'date', pattern: '^\\d{4}-\\d{2}-\\d{2}$' } },
+            ],
+            'x-payment-info': {
+              price: { mode: 'fixed', currency: 'USD', amount: '0.10' },
+              protocols: [{ x402: {} }],
+            },
+            responses: {
+              '200': { description: 'Normalised filing-history items JSON' },
+              '400': { description: 'Invalid company_number or since' },
+              '402': { description: 'Payment Required' },
+              '404': { description: 'Company not found' },
+              '502': { description: 'Upstream unavailable' },
+              '503': { description: 'Companies House not configured' },
             },
           },
         },
@@ -916,6 +1417,14 @@ export default {
     // CDP-facilitated flagship route (additive; self-settled flow below untouched).
     if (req.method === 'GET' && pathname === CDP_REPORT_PATH) {
       return serveCdpReport(req, env, ctx);
+    }
+    // CDP-facilitated Companies House utility routes (fail closed until
+    // COMPANIES_HOUSE_API_KEY is set; licence gate — see CH section above).
+    if (req.method === 'GET' && pathname === CH_SNAPSHOT_PATH) {
+      return serveCompaniesHouse(req, env, ctx, 'snapshot');
+    }
+    if (req.method === 'GET' && pathname === CH_CHANGES_PATH) {
+      return serveCompaniesHouse(req, env, ctx, 'changes');
     }
     if (!env.ORIGIN_URL || !env.PRICE_USD_CENTS || !env.MERCHANT_WALLET) {
       return Response.json(

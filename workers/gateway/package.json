@@ -7,7 +7,8 @@
     "deploy": "wrangler deploy",
     "test": "node test/smoke.mjs",
     "test:unit": "node test/verify-unit.mjs",
-    "test:settlement": "node test/settlement-failclosed.mjs"
+    "test:settlement": "node test/settlement-failclosed.mjs",
+    "test:ch": "node test/companieshouse-unit.mjs"
   },
   "devDependencies": {
     "wrangler": "^3.114.0"

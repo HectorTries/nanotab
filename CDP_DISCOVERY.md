@@ -208,3 +208,76 @@ Do not fake indexing or settlement without real CDP-settled payments.
   Total spend this session: $0.01 (one re-settle with the fixed payload).
 - List on third-party directories: **x402scan**, **pay.sh**,
   **app.ampersend.ai/discover**, **x402-list.com**.
+
+## Companies House utility (2026-12-30)
+
+Two CDP-facilitated Companies House (UK) utility routes added to the
+gateway worker (`workers/gateway/src/index.ts`), reusing the flagship CDP
+machinery (generic requirement/bazaar builder; `/cdp/report` behaviour,
+price, and tests unchanged). Buyers' agents skip GOV.UK registration/API-key
+setup and pay NanoTab per call in USDC on Base.
+
+- `GET /companieshouse/snapshot?company_number=<8-char>` — **$0.05**
+  (50000 units). Normalised profile: company_number, company_name,
+  company_status, type, date_of_creation, dissolution_date,
+  registered_office_address (as returned), sic_codes,
+  accounts {next_accounts_due, overdue},
+  confirmation_statement {next_due, overdue}, is_disolved, derived
+  `risk_flags` (`dissolved` / `accounts_overdue` / `confirmation_overdue` /
+  `dormant`, only from upstream fields), `retrieved_at`,
+  `source: "Companies House"`.
+- `GET /companieshouse/changes?company_number=<8-char>&since=<YYYY-MM-DD>` —
+  **$0.10** (100000 units). Filing-history items on/after `since`
+  (default 90 days ago), max 50, normalised {date, type, description,
+  transaction_id}; response includes `since`, `count`, `retrieved_at`.
+
+Behaviour notes:
+
+- **Env secret:** `COMPANIES_HOUSE_API_KEY` (name only — never commit the
+  value; Basic auth = API key as username, empty password, built
+  server-side only). Fail-closed gate: unset/empty → `503
+  {error:"companieshouse_not_configured"}` BEFORE any payment challenge.
+  Input validation runs first: `company_number` must match
+  `^(\d{8}|[A-Z]{2}\d{6})$` after trim+uppercase, else
+  `400 {error:"invalid_company_number"}`; bad `since` → 400.
+- **Settlement:** identical to `/cdp/report` — CDP verify → build content →
+  CDP settle → serve (`x-nanotab: settled-cdp`, `Payment-Response` header,
+  base64 `Payment-Required` via `headerJson`). Content is built after
+  verify but before settle (flagship ordering), so upstream failure returns
+  `404 company_not_found` / `502 upstream_rate_limited` /
+  `502 upstream_unavailable` WITHOUT taking settlement. Exactly one
+  upstream call per paid request (8s timeout). Stats increment via the same
+  `recordPaidCall` KV shape as the flagship.
+- **Cache/quota:** Cloudflare Cache API keyed by route+company_number
+  (+since), TTL 3600s, `Cache-Control: public, max-age=3600`,
+  `x-nanotab-cache: HIT|MISS`, 200s only. Payment still happens on every
+  request; the cache only spares the shared upstream quota (600 req/5min
+  per key per CH developer guidelines) — it IS the margin.
+- **Licence gate:** REUSE TERMS TO CONFIRM before external sales. The CH
+  developer hub (https://developer.company-information.service.gov.uk/)
+  states rate limits and API-key handling but no explicit reuse-for-resale
+  terms on the pages checked 2026-12-30 (footer points at Crown copyright /
+  UK Government Licensing Framework). Until Hector confirms, internal/test
+  only. Snapshot+filings only — never officers/PSC endpoints (personal
+  data). CH does not check accuracy of filed info; responses carry
+  `retrieved_at` + `source` attribution and never guarantee accuracy.
+- **Tests:** `npm run test:ch` (51 checks: fail-closed 503, validation 400,
+  snapshot mapping incl. risk_flags, changes since-filter/50-cap/default,
+  upstream 404/429 mapping, cache HIT/MISS, OpenAPI; CDP facilitator and CH
+  upstream mocked distinctly). `npm run test:unit` (21) and `npm test` (21)
+  still green. No real paid calls; no real CH API calls made.
+- **Deploy status:** bundle validates (`wrangler deploy --dry-run` OK) but
+  the real deploy was BLOCKED in the implementation session — no
+  `CLOUDFLARE_API_TOKEN` and no `wrangler login` session in that
+  environment. Live gateway still serves the previous version (CH paths
+  fall through to the generic self-settled 402; `/openapi.json` has no CH
+  paths yet). To ship: `cd workers/gateway && npx wrangler deploy`
+  (token-bearing environment), record the version id here, then probe both
+  routes expecting `503 companieshouse_not_configured` (correct fail-closed
+  behaviour while no CH key is set).
+
+Exact next step: Hector registers at
+developer.company-information.service.gov.uk, provides the key →
+`wrangler secret put COMPANIES_HOUSE_API_KEY` (gateway worker), then one
+$0.05 CDP-settled test call to `/companieshouse/snapshot` triggers Bazaar
+indexing for the route (repeat at $0.10 for `/companieshouse/changes`).
