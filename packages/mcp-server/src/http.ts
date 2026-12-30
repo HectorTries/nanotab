@@ -72,7 +72,7 @@ function buildServer(): McpServer {
     { query: z.string().min(1) },
     async ({ query }) => {
       try {
-        const mp = process.env.NANOTAB_MARKETPLACE_URL ?? 'https://nanotab-publish.growingmoneytrees.workers.dev/v1/marketplace.json';
+        const mp = process.env.NANOTAB_MARKETPLACE_URL ?? 'https://pay.nanotab.dev/v1/marketplace.json';
         const res = await fetch(mp);
         if (!res.ok) throw new Error(`marketplace HTTP ${res.status}`);
         const items = (await res.json()) as Array<{ url: string; title: string; price_usd: string; mime: string }>;

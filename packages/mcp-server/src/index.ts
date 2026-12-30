@@ -7,7 +7,7 @@ import { nanotabFetch } from '@nanotab/agent-sdk';
 const server = new McpServer({ name: 'nanotab', version: '0.1.0' });
 
 const MARKETPLACE_URL =
-  process.env.NANOTAB_MARKETPLACE_URL ?? 'https://nanotab-publish.growingmoneytrees.workers.dev/v1/marketplace.json';
+  process.env.NANOTAB_MARKETPLACE_URL ?? 'https://pay.nanotab.dev/v1/marketplace.json';
 
 server.tool(
   'nanotab_search',

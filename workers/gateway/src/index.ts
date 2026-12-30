@@ -104,13 +104,13 @@ function verifyBuyerTx(env: Env, txHash: string, amountCents: string): Promise<{
 function paymentRequiredBody(req: Request, env: Env) {
   const priceUnits = centsToUnits(env.PRICE_USD_CENTS).toString();
   const priceUsd = (Number(env.PRICE_USD_CENTS) / 100).toFixed(2);
-  const desc = `NanoTab gateway API call ($${priceUsd} USDC on Base)`;
+  const desc = `NanoTab: gateway API call ($${priceUsd} USDC on Base)`;
   // x402scan/agentcash discovery shape:
   // extensions.bazaar.schema.properties.{input.properties.{body|queryParams}, output.properties.example}
   const inputBody = {
     type: 'object',
     properties: {
-      path: { type: 'string' },
+      path: { type: 'string', description: 'Request path proxied after payment' },
       method: { type: 'string', default: 'GET' },
     },
     required: [],
@@ -119,14 +119,24 @@ function paymentRequiredBody(req: Request, env: Env) {
     schema: {
       properties: {
         input: { properties: { body: inputBody, queryParams: inputBody } },
-        output: { properties: { example: { type: 'object' } } },
+        output: {
+          properties: {
+            example: {
+              type: 'object',
+              example: {
+                content: '{"result":"Sample JSON content returned after payment."}',
+                mimeType: 'application/json',
+              },
+            },
+          },
+        },
       },
     },
   };
   const bazaar = { inputSchema: inputBody }; // legacy alias (some clients read accepts[].bazaar.inputSchema)
   return {
     x402Version: 2,
-    resource: { url: req.url, description: desc, mimeType: 'application/json' },
+    resource: { url: `https://gateway.nanotab.dev${new URL(req.url).pathname}`, description: desc, mimeType: 'application/json' },
     accepts: [
       {
         scheme: 'exact',

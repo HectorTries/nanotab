@@ -360,14 +360,14 @@ async function ensureAbstract(kv: KVNamespace, r2: R2Bucket | null, listing: Lis
 
 // 402 body mirroring the gateway's paymentRequiredBody shape exactly
 // (x402Version/resource/accepts/extensions), with per-listing payTo/amount.
-function listing402Body(reqUrl: string, l: Listing, feeBps: number, feeTo: string) {
+function listing402Body(_reqUrl: string, l: Listing, feeBps: number, feeTo: string) {
   const priceUnits = centsToUnits(l.price_cents).toString();
   const priceUsd = (Number(l.price_cents) / 100).toFixed(2);
-  const desc = `${l.title} ($${priceUsd} USDC on Base)`;
+  const desc = `NanoTab: ${l.title} ($${priceUsd} USDC on Base)`;
   const inputBody = {
     type: 'object',
     properties: {
-      slug: { type: 'string' },
+      slug: { type: 'string', description: 'Listing slug from the nanotab.dev/r/ URL path' },
     },
     required: [],
   };
@@ -375,14 +375,24 @@ function listing402Body(reqUrl: string, l: Listing, feeBps: number, feeTo: strin
     schema: {
       properties: {
         input: { properties: { body: inputBody, queryParams: inputBody } },
-        output: { properties: { example: { type: 'object' } } },
+        output: {
+          properties: {
+            example: {
+              type: 'object',
+              example: {
+                content: '# Example title\n\nSample markdown content returned after payment.',
+                mimeType: l.mime,
+              },
+            },
+          },
+        },
       },
     },
   };
   const bazaar = { inputSchema: inputBody }; // legacy alias (some clients read accepts[].bazaar.inputSchema)
   return {
     x402Version: 2,
-    resource: { url: reqUrl, description: desc, mimeType: l.mime },
+    resource: { url: `${CANONICAL_ORIGIN}/r/${l.slug}`, description: desc, mimeType: l.mime },
     accepts: [
       {
         scheme: 'exact',
@@ -1674,7 +1684,7 @@ function handleWellKnown(req: Request, env: Env): Response {
   const inputBody = {
     type: 'object',
     properties: {
-      slug: { type: 'string' },
+      slug: { type: 'string', description: 'Listing slug from the nanotab.dev/r/ URL path' },
     },
     required: [],
   };
@@ -1683,7 +1693,7 @@ function handleWellKnown(req: Request, env: Env): Response {
       x402Version: 2,
       resource: {
         url: `${origin}/v1/marketplace.json`,
-        description: 'NanoTab hosted paywalled listings (per-listing price, USDC on Base)',
+        description: 'NanoTab: hosted paywalled listings (per-listing price, USDC on Base)',
         mimeType: 'application/json',
       },
       accepts: [
@@ -1691,7 +1701,7 @@ function handleWellKnown(req: Request, env: Env): Response {
           scheme: 'exact',
           network: NANOTAB_NETWORK_CAIP2,
           asset: USDC_BASE_MAINNET,
-          description: 'Per-listing terms in each GET /r/:slug 402 body; browse /v1/marketplace.json',
+          description: 'NanoTab: per-listing terms in each GET /r/:slug 402 body; browse /v1/marketplace.json',
           mimeType: 'application/json',
           fee: `${feeBps / 100}%`,
           feeTo,
@@ -1704,7 +1714,17 @@ function handleWellKnown(req: Request, env: Env): Response {
           schema: {
             properties: {
               input: { properties: { body: inputBody, queryParams: inputBody } },
-              output: { properties: { example: { type: 'object' } } },
+              output: {
+                properties: {
+                  example: {
+                    type: 'object',
+                    example: {
+                      content: '{"result":"Sample JSON content returned after payment."}',
+                      mimeType: 'application/json',
+                    },
+                  },
+                },
+              },
             },
           },
         },
