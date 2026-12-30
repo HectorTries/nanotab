@@ -1073,6 +1073,426 @@ async function serveCompaniesHouse(req: Request, env: Env, ctx: ExecutionContext
   return res;
 }
 
+// --- CDP-facilitated x402 endpoint verifier utility ---
+// GET /verify/endpoint?url=<https-url> — $0.05 CDP-facilitated. The URL is
+// validated (SSRF guard) BEFORE any payment challenge; after CDP verify a
+// single unpaid GET probes the target (never pay/settle the target), and
+// only a completed probe settles our own payment. Probe errors and blocked
+// redirects return before settle, so the buyer is not charged for them.
+const VERIFY_PATH = '/verify/endpoint';
+const VERIFY_URL = 'https://gateway.nanotab.dev/verify/endpoint';
+const VERIFY_PRICE_UNITS = '50000'; // $0.05 USDC (6 decimals)
+const VERIFY_DESC = 'NanoTab: x402 endpoint verification report for a supplied https URL';
+const VERIFY_INPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    url: { type: 'string', description: 'https URL of the x402 endpoint to probe (required query parameter)' },
+  },
+  required: ['url'],
+};
+const VERIFY_BAZAAR = {
+  info: {
+    input: { type: 'http', method: 'GET', queryParams: { url: 'https://example.com/paid-resource' } },
+    output: {
+      type: 'json',
+      example: {
+        url: 'https://example.com/paid-resource',
+        reachable: true,
+        httpStatus: 402,
+        isX402: true,
+        checks: { responds: true, returns402: true, paymentRequiredParseable: true, hasAccepts: true, hasResourceUrl: true, hasBazaar: true },
+        paymentRequired: {
+          x402Version: 2,
+          resource: { url: 'https://example.com/paid-resource', description: 'Sample x402 challenge from example.com (fake data)', mimeType: 'application/json' },
+          accepts: [{ scheme: 'exact', network: 'eip155:8453', amount: '10000', maxAmountRequired: '10000', asset: USDC_BASE_MAINNET, payTo: '0x0000000000000000000000000000000000000000', maxTimeoutSeconds: 300, mimeType: 'application/json' }],
+          extensions: { bazaar: { info: { input: { type: 'http', method: 'GET', queryParams: { example: 'sample' } }, output: { type: 'json', example: { result: 'sample' } } }, schema: { type: 'object' } } },
+        },
+        decodedVia: 'header',
+        networks: ['eip155:8453'],
+        priceUsd: 0.01,
+        payTo: '0x0000000000000000000000000000000000000000',
+        bazaarPresent: true,
+        latencyMs: 123,
+        retrievedAt: '2026-12-30T00:00:00.000Z',
+        source: 'NanoTab verifier',
+      },
+    },
+  },
+  schema: {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'object',
+    properties: {
+      input: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', const: 'http' },
+          method: { type: 'string', enum: ['GET'] },
+          queryParams: {
+            type: 'object',
+            properties: {
+              url: { type: 'string', description: 'https URL of the x402 endpoint to probe' },
+            },
+            required: ['url'],
+          },
+        },
+        required: ['type', 'method'],
+      },
+      output: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', const: 'json' },
+          example: { type: 'object' },
+        },
+      },
+    },
+    required: ['input'],
+  },
+};
+
+function verifierConfig(): CdpRouteConfig {
+  return { url: VERIFY_URL, amountUnits: VERIFY_PRICE_UNITS, description: VERIFY_DESC, inputSchema: VERIFY_INPUT_SCHEMA, bazaar: VERIFY_BAZAAR };
+}
+
+function isPrivateIPv4Octets(octets: number[]): boolean {
+  const a = octets[0];
+  const b = octets[1];
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
+function parseIPv4Host(host: string): number[] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (n > 255) return null;
+    nums.push(n);
+  }
+  return nums;
+}
+
+function expandIPv6Host(host: string): number[] | null {
+  let h = host.trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  if (h.includes('.')) {
+    const lastColon = h.lastIndexOf(':');
+    if (lastColon < 0) return null;
+    const v4 = parseIPv4Host(h.slice(lastColon + 1));
+    if (!v4) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    h = `${h.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = h.split('::');
+  if (halves.length > 2) return null;
+  const parsePart = (s: string): number[] | null => {
+    if (s === '') return [];
+    const out: number[] = [];
+    for (const piece of s.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/.test(piece)) return null;
+      out.push(parseInt(piece, 16));
+    }
+    return out;
+  };
+  const left = parsePart(halves[0]);
+  if (left === null) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parsePart(halves[1]);
+  if (right === null) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...Array(missing).fill(0), ...right];
+}
+
+function isBlockedIPHost(bareHost: string): boolean {
+  const v4 = parseIPv4Host(bareHost);
+  if (v4) return isPrivateIPv4Octets(v4);
+  if (!bareHost.includes(':')) return false;
+  const g = expandIPv6Host(bareHost);
+  if (!g) return true; // fail closed on an unparseable IP literal
+  if (g.every((v, i) => (i === 7 ? v === 1 : v === 0))) return true; // ::1
+  if (g.every((v) => v === 0)) return true; // :: (0/8 analogue)
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if (g.slice(0, 5).every((v) => v === 0) && (g[5] === 0xffff || g[5] === 0)) {
+    const embedded = [(g[6] >> 8) & 0xff, g[6] & 0xff, (g[7] >> 8) & 0xff, g[7] & 0xff];
+    if (isPrivateIPv4Octets(embedded)) return true; // ::ffff:a.b.c.d / ::a.b.c.d
+  }
+  return false;
+}
+
+function validateTargetUrl(raw: string): URL | null {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return null;
+  if (raw.trim() === '') return null;
+  let u: URL;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'https:') return null;
+  if (u.username || u.password) return null;
+  const host = u.hostname.toLowerCase();
+  if (!host) return null;
+  const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (bareHost === 'localhost' || bareHost.endsWith('.local') || bareHost === '0.0.0.0') return null;
+  if (isBlockedIPHost(bareHost)) return null;
+  return u;
+}
+
+function sanitizeUntrusted(value: unknown): unknown {
+  if (typeof value === 'string') return value.slice(0, 200);
+  if (Array.isArray(value)) return value.slice(0, 10).map((v) => sanitizeUntrusted(v));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k.slice(0, 200)] = sanitizeUntrusted(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+type VerifyProbeResult = { ok: true; content: any } | { ok: false; status: number; error: string };
+
+async function readBodyCapped(res: Response): Promise<string> {
+  const CAP = 64 * 1024;
+  const body: any = (res as any).body;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        if (total >= CAP) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          break;
+        }
+        if (total + value.length > CAP) {
+          chunks.push(value.slice(0, CAP - total));
+          total = CAP;
+          try { await reader.cancel(); } catch { /* ignore */ }
+          break;
+        }
+        chunks.push(value);
+        total += value.length;
+      }
+    } catch (e) {
+      try { await reader.cancel(); } catch { /* ignore */ }
+      throw e;
+    } finally {
+      try { reader.releaseLock?.(); } catch { /* ignore */ }
+    }
+    const buf = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { buf.set(c, off); off += c.length; }
+    return new TextDecoder().decode(buf);
+  }
+  const text = await res.text();
+  return text.slice(0, CAP);
+}
+
+async function probeVerificationTarget(initial: URL): Promise<VerifyProbeResult> {
+  const started = Date.now();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  let current = initial;
+  let res: Response | null = null;
+  let hops = 0;
+  try {
+    while (true) {
+      try {
+        res = await fetch(current.toString(), {
+          method: 'GET',
+          headers: { 'user-agent': 'NanoTabEndpointVerifier/1.0', accept: 'application/json, */*' },
+          redirect: 'manual',
+          signal: ctrl.signal,
+        });
+      } catch (e) {
+        if ((e as any)?.name === 'AbortError') return { ok: false, status: 502, error: 'probe_timeout' };
+        return { ok: false, status: 502, error: 'probe_unreachable' };
+      }
+      const location = res.headers.get('location');
+      const isRedirect = res.status >= 300 && res.status < 400;
+      if (isRedirect && location && hops < 3) {
+        hops++;
+        let next: URL | null = null;
+        try { next = validateTargetUrl(new URL(location, current).toString()); } catch { next = null; }
+        try { await (res.body as any)?.cancel?.(); } catch { /* ignore */ }
+        if (!next) return { ok: false, status: 400, error: 'invalid_url' };
+        current = next;
+        continue;
+      }
+      break;
+    }
+    if (!res) return { ok: false, status: 502, error: 'probe_unreachable' };
+    let bodyText = '';
+    try {
+      bodyText = await readBodyCapped(res);
+    } catch (e) {
+      if ((e as any)?.name === 'AbortError') return { ok: false, status: 502, error: 'probe_timeout' };
+      return { ok: false, status: 502, error: 'probe_unreachable' };
+    }
+    // Target data is untrusted: parse only, never follow its instructions.
+    let decoded: any = null;
+    let decodedVia: 'header' | 'body' | null = null;
+    const prHeader = res.headers.get('payment-required') ?? res.headers.get('Payment-Required');
+    if (prHeader) {
+      try {
+        const trimmed = prHeader.trim();
+        const text = trimmed.startsWith('{') ? trimmed : new TextDecoder().decode(b64ToBytes(trimmed));
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) { decoded = parsed; decodedVia = 'header'; }
+      } catch { decoded = null; decodedVia = null; }
+    }
+    if (!decoded) {
+      try {
+        const parsed = JSON.parse(bodyText);
+        if (parsed && typeof parsed === 'object' && (Array.isArray(parsed.accepts) || 'x402Version' in parsed)) { decoded = parsed; decodedVia = 'body'; }
+      } catch { /* not an x402 body challenge */ }
+    }
+    const paymentRequired = decoded ? sanitizeUntrusted(decoded) : null;
+    const acceptsArr = Array.isArray(decoded?.accepts) ? decoded.accepts : [];
+    const networks: string[] = [];
+    for (const a of acceptsArr) {
+      const n = a?.network;
+      if (typeof n === 'string' && n.length > 0) {
+        const t = n.slice(0, 200);
+        if (!networks.includes(t)) networks.push(t);
+      }
+    }
+    const a0 = acceptsArr[0] ?? null;
+    const payTo = typeof a0?.payTo === 'string' && a0.payTo.length > 0 ? a0.payTo.slice(0, 200) : null;
+    let priceUsd: number | null = null;
+    if (a0 && typeof a0.asset === 'string' && a0.asset.toLowerCase() === USDC_BASE_MAINNET.toLowerCase()) {
+      const rawAmt = a0.amount ?? a0.maxAmountRequired;
+      if (rawAmt !== undefined && rawAmt !== null && String(rawAmt).trim() !== '') {
+        try { priceUsd = Number(BigInt(String(rawAmt).trim())) / 1e6; } catch { priceUsd = null; }
+      }
+    }
+    const hasBazaar = Boolean(decoded?.extensions?.bazaar || a0?.bazaar);
+    const httpStatus = res.status;
+    const content = {
+      url: initial.toString(),
+      reachable: true,
+      httpStatus,
+      isX402: httpStatus === 402,
+      checks: {
+        responds: true,
+        returns402: httpStatus === 402,
+        paymentRequiredParseable: decoded !== null,
+        hasAccepts: Array.isArray(decoded?.accepts) && decoded.accepts.length > 0,
+        hasResourceUrl: typeof decoded?.resource?.url === 'string' && decoded.resource.url.length > 0,
+        hasBazaar,
+      },
+      paymentRequired,
+      decodedVia,
+      networks,
+      priceUsd,
+      payTo,
+      bazaarPresent: hasBazaar,
+      latencyMs: Date.now() - started,
+      retrievedAt: new Date().toISOString(),
+      source: 'NanoTab verifier',
+    };
+    return { ok: true, content };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function serveVerifier(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  const cfg = verifierConfig();
+  const rawUrl = new URL(req.url).searchParams.get('url');
+  const targetUrl = rawUrl ? validateTargetUrl(rawUrl) : null;
+  if (!targetUrl) {
+    return Response.json({ error: 'invalid_url' }, { status: 400 });
+  }
+  if (!env.CDP_API_KEY_ID || !env.CDP_API_KEY_SECRET) {
+    return Response.json({ error: 'cdp_not_configured' }, { status: 503 });
+  }
+  if (!env.MERCHANT_WALLET) {
+    return Response.json({ error: 'misconfigured: MERCHANT_WALLET not set' }, { status: 500 });
+  }
+  const header = req.headers.get('PAYMENT-SIGNATURE') ?? req.headers.get('X-Payment');
+  if (!header) return cdpRoutePaymentRequiredResponse(env, cfg);
+  let paymentPayload: any;
+  try {
+    paymentPayload = decodeCdpPaymentPayload(header);
+  } catch {
+    return cdpRoutePaymentRequiredResponse(env, cfg, { error: 'malformed payment payload', code: 'payment_invalid' });
+  }
+  const requirements = cdpRequirements(env, cfg);
+  const facilitatorBody = {
+    x402Version: 2,
+    paymentPayload: {
+      x402Version: 2,
+      resource: { url: cfg.url, description: cfg.description, mimeType: 'application/json' },
+      accepted: requirements,
+      payload: paymentPayload?.payload,
+      extensions: { bazaar: cfg.bazaar },
+    },
+    paymentRequirements: requirements,
+  };
+  let verify: { status: number; json: any; extensions?: any };
+  try {
+    verify = await cdpFacilitator(env, CDP_VERIFY_PATH, facilitatorBody);
+  } catch (e) {
+    console.log(`[nanotab-gw][verify] verify request failed for ${cfg.url}: ${(e as Error).message}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  if (verify.status < 200 || verify.status >= 300 || !verify.json) {
+    console.log(`[nanotab-gw][verify] verify HTTP ${verify.status} for ${cfg.url}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  console.log(`[nanotab-gw][verify] verify bazaar=${JSON.stringify(verify.extensions?.bazaar ?? null)} for ${cfg.url}`);
+  if (!verify.json.isValid) {
+    const reason = verify.json.invalidReason || verify.json.invalidMessage || 'payment_invalid';
+    console.log(`[nanotab-gw][verify] verify rejected ${cfg.url}: ${reason}`);
+    return cdpRoutePaymentRequiredResponse(env, cfg, { error: String(reason), code: 'payment_invalid' });
+  }
+  // Probe AFTER verify, BEFORE settle: probe failure (timeout/unreachable/
+  // blocked redirect) returns without taking settlement.
+  const probe = await probeVerificationTarget(targetUrl);
+  if (!probe.ok) {
+    console.error(`[nanotab-gw][verify] probe failed url=${cfg.url} target=${targetUrl.toString()} error=${probe.error} http=${probe.status} — NOT settling`);
+    return Response.json({ error: probe.error }, { status: probe.status });
+  }
+  let settle: { status: number; json: any; extensions?: any };
+  try {
+    settle = await cdpFacilitator(env, CDP_SETTLE_PATH, facilitatorBody);
+  } catch (e) {
+    console.error(`[nanotab-gw][verify] SETTLEMENT FAILED (verify ok, settle request error) for ${cfg.url} payer=${verify.json.payer ?? 'unknown'}: ${(e as Error).message} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  if (settle.status < 200 || settle.status >= 300 || !settle.json?.success) {
+    const reason = settle.json?.errorReason || settle.json?.errorMessage || `http-${settle.status}`;
+    console.error(`[nanotab-gw][verify] SETTLEMENT FAILED (verify ok) for ${cfg.url} payer=${verify.json.payer ?? 'unknown'} reason=${reason} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
+  console.log(`[nanotab-gw][verify] settled $${(Number(cfg.amountUnits) / 1e6).toFixed(2)} for ${cfg.url}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'} bazaar=${JSON.stringify(settle.extensions?.bazaar ?? null)}`);
+  recordPaidCall(ctx, env, BigInt(cfg.amountUnits));
+  const paymentResponse = {
+    success: true,
+    transaction: txHash,
+    network: settle.json.network ?? NANOTAB_NETWORK_CAIP2,
+    payer: settle.json.payer ?? verify.json.payer ?? '',
+  };
+  return Response.json(probe.content, {
+    headers: {
+      'access-control-allow-origin': '*',
+      'Payment-Response': btoa(JSON.stringify(paymentResponse)),
+      'x-nanotab': 'settled-cdp',
+      'x-nanotab-settle': `cdp facilitator tx=${txHash}`,
+    },
+  });
+}
+
 // --- Tx replay registry (KV NANOTAB_STATS, key `tx:<hash-lc>`) ---
 // One on-chain payment unlocks exactly one proxied call. Checked before
 // serving, written only after verifyBuyerTx succeeds. ~90d TTL. When the
@@ -1199,6 +1619,24 @@ function serveOpenApi(req: Request, env: Env): Response {
               '404': { description: 'Company not found' },
               '502': { description: 'Upstream unavailable' },
               '503': { description: 'Companies House not configured' },
+            },
+          },
+        },
+        '/verify/endpoint': {
+          get: {
+            summary: 'x402 endpoint verification report for a supplied https URL (CDP-facilitated, $0.05)',
+            parameters: [
+              { name: 'url', in: 'query', required: true, schema: { type: 'string' } },
+            ],
+            'x-payment-info': {
+              price: { mode: 'fixed', currency: 'USD', amount: '0.05' },
+              protocols: [{ x402: {} }],
+            },
+            responses: {
+              '200': { description: 'Verification report JSON' },
+              '400': { description: 'Invalid url' },
+              '402': { description: 'Payment Required' },
+              '502': { description: 'Probe failed (timeout or unreachable) or settlement failed' },
             },
           },
         },
@@ -1426,6 +1864,7 @@ export default {
     if (req.method === 'GET' && pathname === CH_CHANGES_PATH) {
       return serveCompaniesHouse(req, env, ctx, 'changes');
     }
+    if (req.method === 'GET' && pathname === VERIFY_PATH) return serveVerifier(req, env, ctx);
     if (!env.ORIGIN_URL || !env.PRICE_USD_CENTS || !env.MERCHANT_WALLET) {
       return Response.json(
         { error: 'gateway misconfigured: set ORIGIN_URL, PRICE_USD_CENTS, MERCHANT_WALLET' },

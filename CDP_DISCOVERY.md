@@ -281,3 +281,41 @@ developer.company-information.service.gov.uk, provides the key →
 `wrangler secret put COMPANIES_HOUSE_API_KEY` (gateway worker), then one
 $0.05 CDP-settled test call to `/companieshouse/snapshot` triggers Bazaar
 indexing for the route (repeat at $0.10 for `/companieshouse/changes`).
+
+## x402 endpoint verifier utility (2026-12-30)
+
+- Route: `GET /verify/endpoint?url=<https-url>` (canonical `https://gateway.nanotab.dev/verify/endpoint`), **$0.05** (50000 units),
+  CDP-facilitated like `/cdp/report` and `/companieshouse/*` (generic
+  `CdpRouteConfig` helpers reused; OpenAPI entry added beside CH paths).
+- Proves: one unpaid GET from the gateway reached the target at retrieval
+  time; its HTTP status; whether a parseable x402 `Payment-Required`
+  (header or body) was present, with networks/payTo/priceUsd (USDC only,
+  from `accepts[0]`) and bazaar presence — only probe-observed booleans,
+  no fabricated grade. Doesn't prove target legitimacy/safety, that paying
+  the target would settle, or anything past the probe limits below.
+- SSRF + validation (runs pre-challenge — invalid input gets `400
+  {error:"invalid_url"}` even unpaid, no challenge issued): missing/empty
+  or >2048-char `url`, unparseable, non-`https:`, or credentialed URLs
+  rejected; hostname `localhost`, `*.local`, `0.0.0.0` rejected; IP
+  literals in 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 0/8, `::1`,
+  fc00::/7, fe80::/10, and IPv4-mapped `::ffff:a.b.c.d` (embedded v4
+  checked) rejected. DNS is NOT resolved (hostname strings otherwise
+  allowed, so DNS-rebinding protection is out of scope). Every redirect
+  target is re-validated with the same helper.
+- Probe limits: 8s `AbortController` timeout, at most 3 redirect hops
+  (further 3xx is treated as the final response), at most 64KB of body
+  read (truncated silently); echoed `paymentRequired` is sanitized (strings ≤200 chars, arrays ≤10) and target instructions are never followed.
+- Error mapping: invalid/blocked URL or redirect → `400 invalid_url`;
+  CDP unset → `503 cdp_not_configured`; facilitator verify invalid →
+  402 `payment_invalid`; probe `AbortError` → `502 probe_timeout`; other
+  probe fetch failure → `502 probe_unreachable`; settle failure → `502
+  cdp_settlement_failed`. Ordering is verify → probe → settle → serve,
+  so validation (400) and probe errors return before settle — the buyer
+  is not charged for a failed probe.
+- Tests: `cd workers/gateway && npm run test:verify` — 73 checks PASS
+  (invalid-URL 400s before any challenge, header/body challenge decode,
+  non-x402 envelope, timeout/unreachable without settle, blocked
+  redirect without fetching the private target, unpaid 402 shape +
+  OpenAPI); `npm run test:ch` 51 PASS, `npm run test:unit` 21 PASS,
+  `npm test` 21 PASS (live cases skipped — no server at localhost:8787). Facilitator and probe are mocked distinctly; no real paid calls.
+- Deploy status: DEPLOYED 2026-12-30 by night verifier session — gateway version `65bbbf32-2c8b-4c27-abb3-85c40990b46d`. Live unpaid probe: 402 with amount 50000 ($0.05), bazaar present; invalid URL → 400 invalid_url pre-challenge; `/openapi.json` lists `/verify/endpoint`. One $0.05 CDP-settled real call still needed to trigger Bazaar indexing.
