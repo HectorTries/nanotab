@@ -96,6 +96,8 @@ interface Env {
   TYPESAFE_API_KEY?: string; // TypeSafe Jev auto-reviewer key (wrangler secret ONLY); unset/error → fail open to manual queue
   VERIFIED_AGENTS?: string; // comma-separated agent_name allowlist for Jev auto-publish; unset → any AGENT_KEY-authenticated agent counts verified
   FEE_WALLET?: string; // NanoTab fee recipient override (optional; defaults to protocol wallet)
+  CDP_API_KEY_ID?: string; // CDP Facilitator API key ID (wrangler secret) — CDP rail on GET /r/:slug
+  CDP_API_KEY_SECRET?: string; // CDP Facilitator API key secret (wrangler secret ONLY, never committed)
   NANOTAB_LISTINGS?: KVNamespace; // listing metadata `r:<slug>` + counters `listing:<slug>`
   NANOTAB_CONTENT?: R2Bucket; // nanotab-content bucket, key `r/<slug>`
 }
@@ -360,35 +362,98 @@ async function ensureAbstract(kv: KVNamespace, r2: R2Bucket | null, listing: Lis
 
 // 402 body mirroring the gateway's paymentRequiredBody shape exactly
 // (x402Version/resource/accepts/extensions), with per-listing payTo/amount.
-function listing402Body(_reqUrl: string, l: Listing, feeBps: number, feeTo: string) {
-  const priceUnits = centsToUnits(l.price_cents).toString();
+function listingDesc(l: Listing): string {
   const priceUsd = (Number(l.price_cents) / 100).toFixed(2);
-  const desc = `NanoTab: ${l.title} ($${priceUsd} USDC on Base)`;
-  const inputBody = {
+  return `NanoTab: ${l.title} ($${priceUsd} USDC on Base)`;
+}
+
+function listingInputBody() {
+  return {
     type: 'object',
     properties: {
       slug: { type: 'string', description: 'Listing slug from the nanotab.dev/r/ URL path' },
     },
-    required: [],
+    required: [] as string[],
   };
-  const bazaarSchema = {
-    schema: {
-      properties: {
-        input: { properties: { body: inputBody, queryParams: inputBody } },
-        output: {
-          properties: {
-            example: {
-              type: 'object',
-              example: {
-                content: '# Example title\n\nSample markdown content returned after payment.',
-                mimeType: l.mime,
-              },
-            },
-          },
+}
+
+// Canonical Bazaar declaration ({info, schema}) per listing, mirroring the
+// gateway's CDP_REPORT_BAZAAR structure: info.input carries a concrete
+// example the indexer replays for its 402 probe, and schema validates that
+// input shape. Reused verbatim in the 402 extensions.bazaar AND in the CDP
+// settle payload (paymentPayload.extensions.bazaar) — CDP only indexes
+// discovery metadata that arrives inside the paid request.
+function listingCdpBazaar(l: Listing) {
+  return {
+    info: {
+      input: { type: 'http', method: 'GET', queryParams: { slug: l.slug } },
+      output: {
+        type: 'json',
+        example: {
+          content: '# Example title\n\nSample markdown content returned after payment.',
+          mimeType: l.mime,
         },
       },
     },
+    schema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      properties: {
+        input: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', const: 'http' },
+            method: { type: 'string', enum: ['GET'] },
+            queryParams: {
+              type: 'object',
+              properties: {
+                slug: { type: 'string', description: 'Listing slug from the nanotab.dev/r/ URL path' },
+              },
+            },
+          },
+          required: ['type', 'method'],
+        },
+        output: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', const: 'json' },
+            example: { type: 'object' },
+          },
+        },
+      },
+      required: ['input'],
+    },
   };
+}
+
+// Sanitized payment requirements sent to the CDP Facilitator (and mirrored
+// as paymentPayload.accepted): NO fee/feeTo top-level fields — the public
+// 402 accepts[] keeps them for the self-settled rail, but the facilitator
+// copy must be the plain x402 exact requirements.
+// NOTE: CDP exact settles the GROSS amount to payTo — the 2% NanoTab fee is
+// NOT split on this rail (waived); the self-settled rail still splits.
+function listingCdpRequirements(l: Listing) {
+  const priceUnits = centsToUnits(l.price_cents).toString();
+  return {
+    scheme: 'exact',
+    network: NANOTAB_NETWORK_CAIP2,
+    amount: priceUnits,
+    maxAmountRequired: priceUnits,
+    asset: USDC_BASE_MAINNET,
+    payTo: l.merchant_wallet,
+    maxTimeoutSeconds: 300,
+    description: listingDesc(l),
+    mimeType: l.mime,
+    bazaar: { inputSchema: listingInputBody() },
+    // EIP-712 USDC name/version so x402 clients can build exact authorizations.
+    extra: { name: 'USD Coin', version: '2' },
+  };
+}
+
+function listing402Body(_reqUrl: string, l: Listing, feeBps: number, feeTo: string) {
+  const priceUnits = centsToUnits(l.price_cents).toString();
+  const desc = listingDesc(l);
+  const inputBody = listingInputBody();
   const bazaar = { inputSchema: inputBody }; // legacy alias (some clients read accepts[].bazaar.inputSchema)
   return {
     x402Version: 2,
@@ -411,15 +476,16 @@ function listing402Body(_reqUrl: string, l: Listing, feeBps: number, feeTo: stri
         extra: { fee: `${feeBps / 100}%`, feeTo, name: 'USD Coin', version: '2' },
       },
     ],
-    extensions: { bazaar: bazaarSchema },
+    extensions: { bazaar: listingCdpBazaar(l) },
   };
 }
 
-// ASCII-safe JSON for header values (ByteString): escape non-ASCII as
-// \uXXXX so JSON.parse recovers the exact body while headers stay valid
-// even when a listing title contains Unicode.
+// Payment-Required values are standard base64-encoded JSON (x402 v2): the
+// CDP validator/indexer base64-decodes the header, so raw JSON fails its
+// valid_json preflight and discovery never sees the body. Escape non-ASCII
+// as \uXXXX first so btoa (Latin1-only) stays valid. (Same fix as gateway.)
 function headerJson(v: unknown): string {
-  return JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return btoa(JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
 }
 
 // 402 response whose Payment-Required header mirrors the 402 body exactly
@@ -446,6 +512,161 @@ function listing402Response(
       'Payment-Required': headerJson(body),
     },
   });
+}
+
+// --- CDP Facilitator helpers (ported from workers/gateway/src/index.ts) ---
+// Coinbase Agentic Market indexes a route only after the CDP Facilitator
+// settles a payment for it, so listings also delegate verify+settle to CDP
+// (POST https://api.cdp.coinbase.com/platform/v2/x402/{verify,settle})
+// when the buyer presents an x402 exact payload. The self-settled NanoTab
+// proof flow below is untouched and still splits the 2% fee; on the CDP
+// rail the gross amount settles to payTo (see listingCdpRequirements).
+// Auth mirrors @coinbase/cdp-sdk generateJwt: per-request JWT, header
+// {alg, kid, typ, nonce} (EdDSA for base64 Ed25519 secrets, ES256 for PEM
+// EC secrets), claims {sub: kid, iss: 'cdp', uris: ['POST
+// api.cdp.coinbase.com<path>'], iat/nbf: now, exp: now+120}. WebCrypto
+// only — no new deps. FAIL CLOSED: missing keys -> fall through to the
+// existing 402 behavior (never 503 the listing route); verify invalid ->
+// listing 402; settle failure -> 502, no content, loud log.
+const CDP_HOST = 'api.cdp.coinbase.com';
+const CDP_VERIFY_PATH = '/platform/v2/x402/verify';
+const CDP_SETTLE_PATH = '/platform/v2/x402/settle';
+
+function cdpB64ToBytes(b64: string): Uint8Array {
+  const clean = b64.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(clean + '='.repeat((4 - (clean.length % 4)) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function b64urlEncode(data: Uint8Array): string {
+  let bin = '';
+  for (const b of data) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (const b of bytes) hex += b.toString(16).padStart(2, '0');
+  return hex;
+}
+
+// Minimal DER helpers to wrap a SEC1 EC private key into PKCS#8 (WebCrypto
+// importKey 'pkcs8' rejects raw SEC1; legacy CDP EC secrets are PEM
+// -----BEGIN EC PRIVATE KEY-----). PKCS#8: SEQ{ INT 0, algId, OCTET(sec1) }.
+function derElement(tag: number, content: Uint8Array): Uint8Array {
+  const lenBytes: number[] = [];
+  let n = content.length;
+  if (n < 128) lenBytes.push(n);
+  else {
+    const tmp: number[] = [];
+    while (n > 0) { tmp.unshift(n & 0xff); n >>= 8; }
+    lenBytes.push(0x80 | tmp.length, ...tmp);
+  }
+  return Uint8Array.from([tag, ...lenBytes, ...content]);
+}
+
+function sec1ToPkcs8(sec1: Uint8Array): Uint8Array {
+  const algId = derElement(0x30, Uint8Array.from([
+    0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, // ecPublicKey (1.2.840.10045.2.1)
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, // prime256v1 (1.2.840.10045.3.1.7)
+  ]));
+  return derElement(0x30, Uint8Array.from([
+    0x02, 0x01, 0x00, ...algId, ...derElement(0x04, sec1),
+  ]));
+}
+
+async function cdpSigningKey(env: Env): Promise<{ key: CryptoKey; alg: 'EdDSA' | 'ES256' }> {
+  const secret = (env.CDP_API_KEY_SECRET ?? '').trim();
+  if (secret.includes('BEGIN')) { // PEM EC key -> ES256
+    const label = /-----BEGIN ([A-Z ]+)-----/.exec(secret)?.[1]?.trim() ?? '';
+    const body = secret.split('\n').filter((l) => !l.trim().startsWith('-----')).join('').replace(/\s+/g, '');
+    let der = cdpB64ToBytes(body);
+    if (label === 'EC PRIVATE KEY') der = sec1ToPkcs8(der); // SEC1 -> PKCS#8
+    else if (label !== 'PRIVATE KEY') throw new Error('unsupported CDP_API_KEY_SECRET PEM label');
+    const key = await crypto.subtle.importKey('pkcs8', der as BufferSource, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    return { key, alg: 'ES256' };
+  }
+  const decoded = cdpB64ToBytes(secret); // base64 Ed25519: 64B seed||pub (SDK) or bare 32B seed
+  if (decoded.length !== 64 && decoded.length !== 32) {
+    throw new Error('unsupported CDP_API_KEY_SECRET format (need base64 Ed25519 or PEM EC key)');
+  }
+  // Import via JWK (d=seed, x=public) exactly like the CDP SDK: 'raw'
+  // Ed25519 import rejects the 'sign' usage in Node WebCrypto, while JWK
+  // import with ['sign'] works in both Node and workerd.
+  let pub: Uint8Array;
+  if (decoded.length === 64) {
+    pub = decoded.subarray(32);
+  } else { // bare 32-byte seed: derive the public half via SPKI export
+    const rawKey = await crypto.subtle.importKey('raw', decoded as BufferSource, { name: 'Ed25519' }, true, []);
+    const spki = new Uint8Array(await crypto.subtle.exportKey('spki', rawKey));
+    pub = spki.subarray(spki.length - 32);
+  }
+  const jwk: JsonWebKey = { kty: 'OKP', crv: 'Ed25519', d: b64urlEncode(decoded.subarray(0, 32)), x: b64urlEncode(pub) };
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, false, ['sign']);
+  } catch {
+    key = await crypto.subtle.importKey('raw', decoded.subarray(0, 32) as BufferSource, { name: 'Ed25519' }, false, ['sign']);
+  }
+  return { key, alg: 'EdDSA' };
+}
+
+async function cdpJwt(env: Env, path: string): Promise<string> {
+  const { key, alg } = await cdpSigningKey(env);
+  const now = Math.floor(Date.now() / 1000);
+  const enc = new TextEncoder();
+  const header = { alg, kid: env.CDP_API_KEY_ID, typ: 'JWT', nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))) };
+  const claims = {
+    sub: env.CDP_API_KEY_ID, iss: 'cdp',
+    uris: [`POST ${CDP_HOST}${path}`],
+    iat: now, nbf: now, exp: now + 120,
+  };
+  const input = `${b64urlEncode(enc.encode(JSON.stringify(header)))}.${b64urlEncode(enc.encode(JSON.stringify(claims)))}`;
+  const sigParams: EcdsaParams | Algorithm = alg === 'ES256' ? { name: 'ECDSA', hash: 'SHA-256' } : { name: 'Ed25519' };
+  const sig = new Uint8Array(await crypto.subtle.sign(sigParams, key, enc.encode(input)));
+  return `${input}.${b64urlEncode(sig)}`;
+}
+
+async function cdpFacilitator(env: Env, path: string, body: unknown): Promise<{ status: number; json: any; extensions?: any }> {
+  const token = await cdpJwt(env, path);
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 20000);
+  let res: Response;
+  try {
+    res = await fetch(`https://${CDP_HOST}${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+  } finally { clearTimeout(t); }
+  const text = await res.text();
+  let json: any = null;
+  try { json = JSON.parse(text); } catch { json = null; }
+  // EXTENSION-RESPONSES (base64 JSON) reports Bazaar discovery outcome per
+  // CDP docs (success/processing/rejected + rejectedReason); missing bazaar
+  // means discovery was not submitted with the payment.
+  let extensions: any = undefined;
+  const extHeader = res.headers.get('extension-responses');
+  if (extHeader) {
+    try { extensions = JSON.parse(new TextDecoder().decode(cdpB64ToBytes(extHeader))); } catch { extensions = undefined; }
+  }
+  return { status: res.status, json, extensions };
+}
+
+function decodeCdpPaymentPayload(header: string): any {
+  const trimmed = header.trim();
+  if (trimmed.startsWith('{')) return JSON.parse(trimmed);
+  return JSON.parse(new TextDecoder().decode(cdpB64ToBytes(trimmed)));
+}
+
+function isCdpExactPayload(decoded: any): boolean {
+  return !!decoded && typeof decoded === 'object'
+    && !!decoded.payload && typeof decoded.payload === 'object'
+    && !!decoded.payload.authorization && typeof decoded.payload.authorization === 'object'
+    && typeof decoded.payload.signature === 'string' && decoded.payload.signature.length > 0;
 }
 
 // --- Tx replay registry (KV NANOTAB_LISTINGS, keys `tx:<hash-lc>`) ---
@@ -1032,6 +1253,150 @@ function classifyUnpaid(req: Request): 'teaser' | 'pay402' {
   return 'pay402';
 }
 
+// --- CDP rail for GET /r/:slug (+ /p/:slug): x402 exact payload ---
+// Canonicalize server-side (accepted/paymentRequirements/resource/extensions
+// always from the listing, never client-supplied) -> CDP verify -> resolve
+// bytes (missing bytes fail BEFORE settle, so no payment is captured for
+// undeliverable content) -> CDP settle -> serve bytes with Payment-Response
+// + x-nanotab: settled-cdp, replay-registry + counters mirroring the
+// self-settled tail. FAIL CLOSED: verify invalid -> listing 402 with error;
+// settle failure -> 502, no content, loud log.
+async function handleReadCdp(
+  req: Request, env: Env, ctx: ExecutionContext | undefined,
+  listing: Listing, slug: string, isDemo: boolean, cdpDecoded: any,
+): Promise<Response> {
+  const { kv, r2 } = needStores(env);
+  const feeBps = Number(env.NANOTAB_FEE_BPS ?? String(PROTOCOL_FEE_BPS));
+  const feeTo = feeRecipientFor(env.FEE_WALLET);
+  const cdpRequirements = listingCdpRequirements(listing);
+  const canonicalBazaar = listingCdpBazaar(listing);
+  const facilitatorBody = {
+    x402Version: 2,
+    paymentPayload: {
+      x402Version: 2,
+      resource: { url: `${CANONICAL_ORIGIN}/r/${slug}`, description: listingDesc(listing), mimeType: listing.mime },
+      accepted: cdpRequirements,
+      payload: cdpDecoded?.payload,
+      // Discovery declaration must ride inside the paid request (CDP docs:
+      // "Include paymentPayload.extensions.bazaar and paymentPayload.resource
+      // when settling"); without it the facilitator indexes nothing.
+      extensions: { bazaar: canonicalBazaar },
+    },
+    paymentRequirements: cdpRequirements,
+  };
+
+  let verify: { status: number; json: any; extensions?: any };
+  try {
+    verify = await cdpFacilitator(env, CDP_VERIFY_PATH, facilitatorBody);
+  } catch (e) {
+    console.log(`[nanotab-publish][cdp] verify request failed for /r/${slug}: ${(e as Error).message}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502, headers: { 'access-control-allow-origin': '*' } });
+  }
+  if (verify.status < 200 || verify.status >= 300 || !verify.json) {
+    console.log(`[nanotab-publish][cdp] verify HTTP ${verify.status} for /r/${slug}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502, headers: { 'access-control-allow-origin': '*' } });
+  }
+  console.log(`[nanotab-publish][cdp] verify bazaar=${JSON.stringify(verify.extensions?.bazaar ?? null)} for /r/${slug}`);
+  if (!verify.json.isValid) {
+    const reason = verify.json.invalidReason || verify.json.invalidMessage || 'payment_invalid';
+    console.log(`[nanotab-publish][cdp] verify rejected /r/${slug}: ${reason}`);
+    return listing402Response(req.url, listing, feeBps, feeTo, { error: String(reason), code: 'payment_invalid' });
+  }
+
+  // Resolve bytes BEFORE settle: missing bytes = fail before any payment is
+  // captured (the buyer authorization stays unused and retryable).
+  const bytes = isDemo ? new TextEncoder().encode(DEMO_BODY) : await readAllBytes(kv, r2, listing);
+  if (!bytes) throw new HttpErr(500, 'listing bytes missing (inconsistent state)');
+
+  let settle: { status: number; json: any; extensions?: any };
+  try {
+    settle = await cdpFacilitator(env, CDP_SETTLE_PATH, facilitatorBody);
+  } catch (e) {
+    console.error(`[nanotab-publish][cdp] SETTLEMENT FAILED (verify ok, settle request error) for /r/${slug} payer=${verify.json.payer ?? 'unknown'}: ${(e as Error).message} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502, headers: { 'access-control-allow-origin': '*' } });
+  }
+  if (settle.status < 200 || settle.status >= 300 || !settle.json?.success) {
+    const reason = settle.json?.errorReason || settle.json?.errorMessage || `http-${settle.status}`;
+    console.error(`[nanotab-publish][cdp] SETTLEMENT FAILED (verify ok) for /r/${slug} payer=${verify.json.payer ?? 'unknown'} reason=${reason} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502, headers: { 'access-control-allow-origin': '*' } });
+  }
+  const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
+  const payer = String(settle.json.payer ?? verify.json.payer ?? cdpDecoded?.payload?.authorization?.from ?? '');
+  const gross = Number(listing.price_cents) / 100;
+  const settleNote = `cdp facilitator tx=${txHash} (gross $${gross.toFixed(2)} -> ${listing.merchant_wallet}; NanoTab fee waived on CDP rail)`;
+  console.log(`[nanotab-publish][cdp] settled $${gross.toFixed(2)} for /r/${slug}: tx=${txHash} payer=${payer} bazaar=${JSON.stringify(settle.extensions?.bazaar ?? null)}`);
+
+  // Replay registry: mark the CDP tx settled (one payment = one unlock).
+  if (txHash) {
+    try {
+      await markTxSettled(kv, txHash, slug, payer);
+    } catch (e) {
+      console.log(`[nanotab-publish][cdp] replay-registry write failed (non-fatal): ${(e as Error).message}`);
+    }
+  }
+
+  // Paid-call accounting: exactly like the self-settled tail.
+  const p = (async () => {
+    try {
+      const cur = await getListing(kv, slug);
+      if (cur) await putListing(kv, { ...cur, paid_calls: (cur.paid_calls ?? 0) + 1 });
+      await kvIncr(kv, `listing:${slug}`, 1);
+    } catch (e) {
+      console.log(`[nanotab-publish][cdp] stats-log failed (non-fatal): ${(e as Error).message}`);
+    }
+  })();
+  try {
+    if (ctx?.waitUntil) ctx.waitUntil(p);
+    else await p.catch(() => {}); // no ctx (e.g. tests) — still don't fail
+  } catch { /* waitUntil threw: stats are best-effort */ }
+
+  const paymentResponse = {
+    success: true,
+    transaction: txHash,
+    network: settle.json.network ?? NANOTAB_NETWORK_CAIP2,
+    payer,
+  };
+  const cdpHeaders: Record<string, string> = {
+    'Payment-Response': btoa(JSON.stringify(paymentResponse)),
+    'x-nanotab': 'settled-cdp',
+    'x-nanotab-settle': settleNote,
+    'access-control-allow-origin': '*',
+  };
+
+  // Humans who have paid get a readable article; agents keep canonical bytes.
+  if (classifyUnpaid(req) === 'teaser' && (listing.mime === 'text/markdown' || listing.mime === 'text/plain')) {
+    const md = new TextDecoder().decode(bytes);
+    return new Response(articleShell(
+      `${listing.title} — NanoTab`,
+      listing,
+      'NanoTab · unlocked article',
+      `Paid $${gross.toFixed(2)} · unlocked · seller <code>${listing.merchant_wallet.slice(0, 6)}…${listing.merchant_wallet.slice(-4)}</code>`,
+      `<div class="article-body">${mdToHtml(md)}</div>`,
+      '<p class="foot"><a href="/marketplace">Browse marketplace</a> · <a href="/publish">Create your own link</a></p>'
+    ), {
+      status: 200,
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'private, no-store',
+        ...cdpHeaders,
+      },
+    });
+  }
+
+  const headers = new Headers({
+    'content-type': listing.mime,
+    'x-content-type-options': 'nosniff',
+    ...cdpHeaders,
+  });
+  if (listing.mime === 'text/html') {
+    // Stored-XSS guard: never render publisher HTML inline.
+    headers.set('content-disposition', `attachment; filename="${slug}.html"`);
+    headers.set('content-security-policy', 'sandbox');
+  }
+  return new Response(bytes as unknown as BodyInit, { status: 200, headers });
+}
+
 // --- GET /r/:slug (transactional) + GET /p/:slug (human/crawler page) ---
 async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefined, slug: string, surface: 'r' | 'p' = 'r'): Promise<Response> {
   const { kv, r2 } = needStores(env);
@@ -1059,6 +1424,22 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
 
   const feeBps = Number(env.NANOTAB_FEE_BPS ?? String(PROTOCOL_FEE_BPS));
   const feeTo = feeRecipientFor(env.FEE_WALLET);
+
+  // CDP rail first: an x402 exact payload (payload.authorization +
+  // payload.signature) in PAYMENT-SIGNATURE (X-Payment as fallback carrier)
+  // goes to the CDP Facilitator BEFORE the NanoTab-proof parsing below.
+  // No CDP keys configured -> fall through to the existing 402 behavior
+  // (never 503 the whole listing route). Pending/rejected guards above
+  // stay first.
+  const cdpCandidate = req.headers.get('PAYMENT-SIGNATURE') ?? req.headers.get('X-Payment');
+  if (cdpCandidate && env.CDP_API_KEY_ID && env.CDP_API_KEY_SECRET) {
+    let cdpDecoded: any = null;
+    try { cdpDecoded = decodeCdpPaymentPayload(cdpCandidate); } catch { cdpDecoded = null; }
+    if (isCdpExactPayload(cdpDecoded)) {
+      return await handleReadCdp(req, env, ctx, listing, slug, isDemo, cdpDecoded);
+    }
+  }
+
   const header = req.headers.get('X-Payment');
   if (!header) {
     const origin = CANONICAL_ORIGIN;

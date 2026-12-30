@@ -216,7 +216,7 @@ const CDP_SETTLE_PATH = '/platform/v2/x402/settle';
 const CDP_REPORT_PATH = '/cdp/report';
 const CDP_REPORT_URL = 'https://gateway.nanotab.dev/cdp/report';
 const CDP_REPORT_PRICE_UNITS = '10000'; // $0.01 USDC (6 decimals)
-const CDP_REPORT_DESC = 'NanoTab: sample research report (CDP-facilitated)';
+const CDP_REPORT_DESC = 'NanoTab: live Base x402 snapshot report (CDP-facilitated)';
 const CDP_REPORT_INPUT_SCHEMA = {
   type: 'object',
   properties: {
@@ -383,8 +383,18 @@ const CDP_REPORT_BAZAAR = {
     output: {
       type: 'json',
       example: {
-        report: 'Sample research report: Base mainnet USDC settlement activity summary.',
+        report: 'Live Base snapshot for topic "Base mainnet USDC settlement activity": block 40200000, gas 0.01 gwei, 42 txs.',
         provider: 'NanoTab',
+        topic: 'Base mainnet USDC settlement activity',
+        generatedAt: '2026-12-30T00:00:00.000Z',
+        chain: {
+          network: 'eip155:8453',
+          blockNumber: 40200000,
+          gasPriceGwei: 0.01,
+          latestBlockTimestamp: '2026-12-30T00:00:00Z',
+          transactionCount: 42,
+          blockHash: '0x' + 'ab'.repeat(32),
+        },
       },
     },
   },
@@ -435,6 +445,66 @@ function cdpPaymentRequiredResponse(env: Env, extra?: { error?: string; code?: s
     ...(extra?.code ? { code: extra.code } : {}),
   };
   return Response.json(body, { status: 402, headers: { 'Payment-Required': headerJson(body) } });
+}
+
+// Live Base snapshot for /cdp/report: measured chain fields only (block
+// number, gas price, latest block timestamp/tx count/hash) — no invented
+// research claims. Tries env.BASE_RPC_URL, then public Base RPCs; 8s
+// timeout each; best-effort (all fail -> null, content still serves).
+interface BaseChainSnapshot {
+  network: string;
+  blockNumber: number;
+  gasPriceGwei: number;
+  latestBlockTimestamp: string;
+  transactionCount: number;
+  blockHash: string;
+}
+
+async function baseRpcCall(rpcUrl: string, method: string, params: unknown[]): Promise<any> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      signal: ctrl.signal,
+    });
+    const j: any = await res.json().catch(() => null);
+    if (!j || j.error || j.result === undefined || j.result === null) {
+      throw new Error(`rpc ${method} failed on ${rpcUrl}`);
+    }
+    return j.result;
+  } finally { clearTimeout(t); }
+}
+
+async function baseChainSnapshot(env: Env): Promise<BaseChainSnapshot | null> {
+  const candidates = [...new Set([env.BASE_RPC_URL, 'https://base.publicnode.com', 'https://base.drpc.org'].filter(Boolean) as string[])];
+  for (const rpcUrl of candidates) {
+    try {
+      const [blockNumberHex, gasPriceHex, block] = await Promise.all([
+        baseRpcCall(rpcUrl, 'eth_blockNumber', []),
+        baseRpcCall(rpcUrl, 'eth_gasPrice', []),
+        baseRpcCall(rpcUrl, 'eth_getBlockByNumber', ['latest', false]),
+      ]);
+      if (!block || typeof block !== 'object') throw new Error(`rpc empty block on ${rpcUrl}`);
+      return {
+        network: NANOTAB_NETWORK_CAIP2,
+        blockNumber: parseInt(String(blockNumberHex), 16),
+        gasPriceGwei: Number(BigInt(String(gasPriceHex))) / 1e9,
+        latestBlockTimestamp: new Date(parseInt(String(block.timestamp), 16) * 1000).toISOString(),
+        transactionCount: Array.isArray(block.transactions) ? block.transactions.length : 0,
+        blockHash: String(block.hash ?? ''),
+      };
+    } catch (e) {
+      console.log(`[nanotab-gw][cdp] chain snapshot via ${rpcUrl} failed: ${(e as Error).message} (trying next)`);
+    }
+  }
+  return null;
+}
+
+function sanitizeTopic(raw: string | null): string {
+  return (raw ?? '').trim().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200);
 }
 
 async function serveCdpReport(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
@@ -491,9 +561,22 @@ async function serveCdpReport(req: Request, env: Env, ctx?: ExecutionContext): P
     return cdpPaymentRequiredResponse(env, { error: String(reason), code: 'payment_invalid' });
   }
 
+  // Live snapshot built AFTER verify succeeds and BEFORE settle
+  // (best-effort): topic is sanitized + echoed; chain=null when every RPC
+  // fails, and the report still serves after settle.
+  const topic = sanitizeTopic(new URL(req.url).searchParams.get('topic'));
+  const chain = await baseChainSnapshot(env);
+  const generatedAt = new Date().toISOString();
+  const topicLabel = topic || 'Base mainnet';
+  const reportText = chain
+    ? `Live Base snapshot for topic "${topicLabel}": block ${chain.blockNumber}, gas ${chain.gasPriceGwei} gwei, ${chain.transactionCount} txs in latest block ${chain.blockHash} at ${chain.latestBlockTimestamp}.`
+    : `Live Base snapshot for topic "${topicLabel}": chain snapshot unavailable at ${generatedAt} (all RPC endpoints failed); this payload confirms end-to-end CDP-facilitated x402 settlement (verify + settle via the Coinbase CDP Facilitator).`;
   const report = {
-    report: 'Sample research report: Base mainnet USDC settlement activity summary. This sample payload confirms end-to-end CDP-facilitated x402 settlement (verify + settle via the Coinbase CDP Facilitator).',
+    report: reportText,
     provider: 'NanoTab',
+    topic,
+    generatedAt,
+    chain,
   };
 
   // Settle BEFORE responding: the report bytes are sent only after the
@@ -604,7 +687,7 @@ function serveOpenApi(req: Request, env: Env): Response {
         },
         '/cdp/report': {
           get: {
-            summary: 'Sample research report (CDP-facilitated, $0.01)',
+            summary: 'Live Base x402 snapshot report (CDP-facilitated, $0.01)',
             parameters: [
               { name: 'topic', in: 'query', required: false, schema: { type: 'string' } },
             ],
@@ -613,7 +696,7 @@ function serveOpenApi(req: Request, env: Env): Response {
               protocols: [{ x402: {} }],
             },
             responses: {
-              '200': { description: 'Sample research report JSON' },
+              '200': { description: 'Live Base snapshot JSON' },
               '402': { description: 'Payment Required' },
             },
           },

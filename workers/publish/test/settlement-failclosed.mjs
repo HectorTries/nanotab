@@ -103,7 +103,10 @@ try {
   body = await r.text();
   check('signed-only → 402 settlement_required', r.status === 402 && body.includes('settlement_required'), `status=${r.status}`);
   check('signed-only → paid body NOT served', !body.includes(DEEP_MARKER));
-  check('signed-only → Payment-Required header mirrors body', (r.headers.get('Payment-Required') || '').includes('settlement_required'));
+  // Payment-Required is standard base64-encoded JSON (x402 v2): decode first.
+  let settleHdr = '';
+  try { settleHdr = Buffer.from(r.headers.get('Payment-Required') || '', 'base64').toString('utf8'); } catch { settleHdr = ''; }
+  check('signed-only → base64 Payment-Required header mirrors body', settleHdr.includes('settlement_required'));
   check('signed-only → counter unchanged', await expectStats(s0, 'after signed-only'));
 
   // 2. Missing `from` → 402 (signature unchecked path is gone).

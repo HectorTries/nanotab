@@ -170,8 +170,14 @@ let slug, url;
   check('get: signed-only proof → 402 settlement_required (no content)',
     r.status === 402 && body.includes('settlement_required') && !body.includes('# hello\npaid content'),
     `status=${r.status} body=${body.slice(0, 120)}`);
-  check('get: settlement 402 carries Payment-Required header mirroring body',
-    (r.headers.get('Payment-Required') || '').includes('settlement_required'));
+  // Payment-Required is standard base64-encoded JSON (x402 v2): decode
+  // before asserting header contents (raw-JSON assertions broke when the
+  // header moved to base64, matching the gateway fixed pattern).
+  let hdrDecoded = '';
+  try { hdrDecoded = Buffer.from(r.headers.get('Payment-Required') || '', 'base64').toString('utf8'); } catch { hdrDecoded = ''; }
+  check('get: settlement 402 carries base64 Payment-Required header mirroring body',
+    hdrDecoded.includes('settlement_required'),
+    `hdr[:80]=${hdrDecoded.slice(0, 80)}`);
   {
     const rec0 = JSON.parse(await kv.get(`r:${slug}`));
     check('get: signed-only proof does NOT increment paid_calls', rec0.paid_calls === 0);

@@ -10,6 +10,41 @@ merchant record is the indexing proof. Deployed gateway versions:
 `9b485f6d` (discovery fix), `79b81204` (OpenAPI flagship), `8c4ca179`
 (x402list proof route). Validator `valid: true`, all 25 checks pass.
 
+Update (2026-12-30 evening, NanoTab 1–3): publish worker is now
+CDP-enabled (deployed version `c20fe117`; `CDP_API_KEY_ID`/
+`CDP_API_KEY_SECRET` set as publish-worker secrets). `handleRead` accepts
+an x402 exact payload via `PAYMENT-SIGNATURE` (X-Payment fallback carrier)
+on the CDP rail BEFORE the NanoTab-proof parsing; no keys → falls through
+to existing 402 behavior (never 503s the route). Fixes shipped with it:
+`headerJson` now standard base64 (was raw JSON), per-listing canonical
+Bazaar `{info, schema}` reused verbatim in the 402 body and the settle
+payload, sanitized facilitator requirements (no `fee`/`feeTo` top-level).
+NOTE: CDP exact settles the GROSS amount to `payTo` — the 2% NanoTab fee
+is waived on the CDP rail (self-settled rail still splits); decision
+needed before batch-indexing the remaining catalogue. Three listings
+settled via CDP from old buyer `0x4921…bd89` ($0.21 total, all merchant
+`0xCB24…34F4a`): `MV9NNTyJMg` $0.10 tx `0x1852630a…46d0a4`,
+`tB8oAEnVE2` $0.10 tx `0x83a59fcd…4ed1af`, `zCVqFqTxxb` $0.01 tx
+`0xae81ae73…783d1b` — all HTTP 200 `x-nanotab: settled-cdp` with
+`Payment-Response` success. Publish stats `total_paid_calls` 12 → 15.
+CDP merchant/search recheck for `0xCB24…34F4a` could NOT be completed
+this session: candidate lookup routes on api.cdp.coinbase.com and
+agentic.market returned 404 (no documented public route found from
+here); indexing of the three resources is therefore unverified — check
+merchant `0xCB24…34F4a` in the Agentic Market UI by the tx hashes above.
+
+Gateway flagship is now live/topic-aware (deployed `2b7d466c`):
+`/cdp/report?topic=…` returns measured Base snapshot fields
+(`chain.{blockNumber,gasPriceGwei,latestBlockTimestamp,transactionCount,blockHash}`
+via `BASE_RPC_URL` → publicnode → drpc, best-effort) + `topic` +
+`generatedAt`, backward-compatible `report`/`provider`. One paid verify
+from fresh wallet `0x591A…f487` ($0.01, tx `0x8dd52a6e…d53257`) settled
+200 via CDP but returned the legacy static body (stale edge at pay time;
+new version at 100% and 402 desc/bazaar confirm new code live) — snapshot
+body re-verification needs another $0.01 (fresh balance $0.03; over the
+$0.01×1 session cap, left for Hector). Balances after: old buyer $0.008,
+fresh $0.03, merchant `0xc47b…ef0b` $9.34.
+
 ## Diagnosis (2026-12-30): why the first settled payment did not index
 
 The first CDP-settled `/cdp/report` payment (tx
@@ -117,8 +152,11 @@ Remaining:
 2. ~~Validate: https://agentic.market/validate~~ Done via the validation
    API (`POST /platform/v2/x402/validate`): `valid: true`, all checks pass.
 3. ~~Make one paid call per flagship listing~~ Done for `/cdp/report` with
-   the fixed settle payload ($0.01 CDP-settled). Publish-worker listings
-   still need CDP facilitation per listing to index (out of scope here).
+   the fixed settle payload ($0.01 CDP-settled). Publish-worker listings:
+   CDP rail shipped 2026-12-30 evening (NanoTab 1–3, see Status update);
+   three third-party listings settled — per-listing CDP settle is now the
+   indexing trigger for the remaining catalogue (fee-waiver decision
+   pending, see Status update).
 4. Re-check merchant lookup / search for the wallet and "nanotab"
    (indexing lags settlement by up to ~15 min; ranking by up to 6 h).
 
@@ -128,11 +166,25 @@ Remaining:
   for origin `https://gateway.nanotab.dev` → `success:true, registered:4,
   publicCount:0, originId:3643d3b5-…` (OpenAPI-driven; re-registered after
   adding `/cdp/report` to OpenAPI — still `registered:4, publicCount:0`).
+  Re-run 2026-12-30 evening (NanoTab 1–3): gateway origin →
+  `success:true, registered:5, publicCount:0, total:5`; publish origin
+  `https://nanotab.dev` → `success:false, error.type:noDiscovery`
+  ("No discovery document found") — the publish origin serves no
+  `/openapi.json` (404), which x402scan's registerFromOrigin requires;
+  gateway `/openapi.json` now lists `/cdp/report` with the live-snapshot
+  summary. Adding an OpenAPI discovery doc on the publish origin is the
+  fix (not done this session — out of scope).
 - **x402-list — already listed, update verified.** Listing
   `nanotab-gateway` exists since 2026-10-27 (3 endpoints, not including
   `/cdp/report`); a fresh submit was rejected as duplicate. Update request
   adding `GET /cdp/report` submitted + domain ownership verified via
   `/.well-known/x402list.txt` (status `verified`, manual review pending).
+  Re-check 2026-12-30 evening: not publicly readable headlessly (SSR
+  homepage carries no nanotab entry; guessed listing/API URLs 404) —
+  manual-review-pending state per this runbook stands unverified.
+- **First-payer outreach prep (2026-12-30):** `growth/first-payer-outreach-2026-12-30.md`
+  (copy-paste demo, X/Telegram drafts, directory table, targets). Nothing
+  posted or sent.
 - **Pay.sh — blocked (no PR opened).** Public path is a PR adding
   `providers/<operator>/<name>/PAY.md` + committed `openapi.json` to
   `solana-foundation/pay-skills` (fork `HectorTries/pay-skills` created,
