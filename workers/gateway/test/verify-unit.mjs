@@ -3,6 +3,7 @@
 // Imports the shared pure.ts directly via node type stripping (node >= 22.18).
 import {
   NANOTAB_PROTOCOL_WALLET,
+  PROTOCOL_MIN_FEE_UNITS,
   USDC_BASE_MAINNET,
   assetOk,
   centsToUnits,
@@ -73,5 +74,48 @@ check('verifyFeeSplit wrong feeTo', throws(() => verifyFeeSplit({ ...good, split
   `fee to wrong wallet (need ${NANOTAB_PROTOCOL_WALLET})`) === null);
 check('verifyFeeSplit wrong net', throws(() => verifyFeeSplit({ ...good, split: { ...split, feeAmount: '1000', merchantAmount: '48000' } }, '5', 200),
   'merchant net wrong (need 49000 units, got 48000)') === null);
+
+// --- 1¢ minimum fee (stamped listings; min defaults 0 = pure bps) ---
+check('PROTOCOL_MIN_FEE_UNITS = 10000 ($0.01)', PROTOCOL_MIN_FEE_UNITS === 10000n);
+const MINFEE = PROTOCOL_MIN_FEE_UNITS;
+// splitFee table: $0.01 unstamped / $0.10 stamped / $0.50 crossover / $5 stamped
+{
+  const a = splitFee('1', 200);
+  check('minfee: $0.01 unstamped pure (fee 200, net 9800)', a.feeUnits === 200n && a.netUnits === 9800n);
+  const b = splitFee('10', 200, MINFEE);
+  check('minfee: $0.10 stamped (fee 10000, net 90000)', b.feeUnits === 10000n && b.netUnits === 90000n);
+  const c = splitFee('50', 200, MINFEE);
+  check('minfee: $0.50 crossover (fee 10000, net 490000)', c.feeUnits === 10000n && c.netUnits === 490000n);
+  const d = splitFee('500', 200, MINFEE);
+  check('minfee: $5.00 stamped (fee 100000, net 4900000)', d.feeUnits === 100000n && d.netUnits === 4900000n);
+  const e = splitFee('5', 200);
+  check('minfee: gateway $0.05 min=0 regression (fee 1000, net 49000)', e.feeUnits === 1000n && e.netUnits === 49000n);
+}
+// verifyFeeSplit at $0.10 stamped: accepts min legs, rejects pure-2% legs.
+const split10 = { feeTo: NANOTAB_PROTOCOL_WALLET, feeAmount: '10000', merchantAmount: '90000' };
+try {
+  const r = verifyFeeSplit({ ...good, amount: '10', split: split10 }, '10', 200, undefined, MINFEE);
+  check('minfee: $0.10 stamped accepts 1¢ legs', r.feeUnits === 10000n && r.netUnits === 90000n);
+} catch (e) { check('minfee: $0.10 stamped accepts 1¢ legs', false, e.message); }
+check('minfee: $0.10 pure-2% proof rejected (need 10000)',
+  throws(() => verifyFeeSplit({ ...good, amount: '10', split: { feeTo: NANOTAB_PROTOCOL_WALLET, feeAmount: '2000', merchantAmount: '98000' } }, '10', 200, undefined, MINFEE),
+    'fee amount wrong (need 10000 units @200bps, got 2000)') === null);
+check('minfee: $0.10 stamped wrong net rejected',
+  throws(() => verifyFeeSplit({ ...good, amount: '10', split: { ...split10, merchantAmount: '80000' } }, '10', 200, undefined, MINFEE),
+    'merchant net wrong (need 90000 units, got 80000)') === null);
+check('minfee: $0.10 stamped wrong feeTo rejected',
+  throws(() => verifyFeeSplit({ ...good, amount: '10', split: { ...split10, feeTo: MERCHANT } }, '10', 200, undefined, MINFEE),
+    `fee to wrong wallet (need ${NANOTAB_PROTOCOL_WALLET})`) === null);
+check('minfee: $0.10 stamped missing split rejected',
+  throws(() => verifyFeeSplit({ ...good, amount: '10' }, '10', 200, undefined, MINFEE),
+    `fee split missing: UserOp must batch [transfer(merchant, 90000), transfer(${NANOTAB_PROTOCOL_WALLET}, 10000)]`) === null);
+// Fail-closed invariants: fee must satisfy 0 < fee < gross.
+check('minfee: min >= gross throws (splitFee $0.01 with 1¢ min)',
+  throws(() => splitFee('1', 200, MINFEE), 'fee amount impossible (need 0 < fee < 10000 units gross, computed 10000)') === null);
+check('minfee: min >= gross throws (verifyFeeSplit)',
+  throws(() => verifyFeeSplit({ ...good, amount: '1', split: { feeTo: NANOTAB_PROTOCOL_WALLET, feeAmount: '10000', merchantAmount: '0' } }, '1', 200, undefined, MINFEE),
+    'fee amount impossible (need 0 < fee < 10000 units gross, computed 10000)') === null);
+check('minfee: zero fee throws (0 bps, no min)',
+  throws(() => splitFee('10', 0), 'fee amount impossible (need 0 < fee < 100000 units gross, computed 0)') === null);
 
 process.exit(fail ? 1 : 0);

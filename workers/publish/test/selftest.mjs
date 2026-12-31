@@ -37,14 +37,14 @@ const env = { ADMIN_KEY: ADMIN, AGENT_KEY: AGENT_SECRET, NANOTAB_FEE_BPS: '200',
 
 let fail = 0;
 const check = (name, cond, extra = '') => { console.log(`${cond ? 'PASS' : 'FAIL'} ${name} ${extra}`); if (!cond) fail++; };
-const req = (path, init = {}) => new Request(`https://pay.nanotab.dev${path}`, init);
+const req = (path, init = {}) => new Request(`https://nanotab.dev${path}`, init); // canonical host (pay.nanotab.dev 301s page GETs here)
 const post = (body, headers = {}) => req('/v1/publish', {
   method: 'POST',
   headers: { 'content-type': 'application/json', ...headers },
   body: typeof body === 'string' ? body : JSON.stringify(body),
 });
 const good = () => ({
-  title: 'Q3 keyword pack', mime: 'text/markdown', price_cents: 5,
+  title: 'Q3 keyword pack', mime: 'text/markdown', price_cents: 10, // $0.10 floor for new listings (1¢ min-fee era)
   merchant_wallet: WALLET, body_b64: Buffer.from('# hello\npaid content').toString('base64'),
   rights_confirmed: true, // required by parsePublishBody (uploader warranty)
 });
@@ -58,7 +58,7 @@ const good = () => ({
   };
   let r = await worker.fetch(post(good()), env, {});
   let j = await r.json().catch(() => ({}));
-  check('publish: no credentials → 201 (no accounts)', r.status === 201 && /^[A-Za-z0-9]{10}$/.test(j.slug || '') && j.url === `https://pay.nanotab.dev/r/${j.slug}`, `status=${r.status}`);
+  check('publish: no credentials → 201 (no accounts)', r.status === 201 && /^[A-Za-z0-9]{10}$/.test(j.slug || '') && j.url === `https://nanotab.dev/r/${j.slug}`, `status=${r.status}`);
   check('publish: no Set-Cookie issued', !r.headers.get('set-cookie'));
   let rec = j.slug ? JSON.parse(await kv.get(`r:${j.slug}`)) : null;
   check('publish: record live, no owner field', !!rec && rec.owner === undefined && rec.status === 'live' && rec.source === 'paste');
@@ -86,6 +86,7 @@ const good = () => ({
     ['bad mime', { ...good(), mime: 'video/mp4' }],
     ['bad wallet', { ...good(), merchant_wallet: '0xZZZ' }],
     ['price 0', { ...good(), price_cents: 0 }],
+    ['price 9 (below $0.10 new-listing floor)', { ...good(), price_cents: 9 }],
     ['price 10001', { ...good(), price_cents: 10001 }],
     ['price non-int', { ...good(), price_cents: 1.5 }],
     ['missing title', { ...good(), title: '' }],
@@ -110,15 +111,12 @@ let slug, url;
   slug = j.slug;
   url = j.url;
   check('publish: slug 10x[alnum]', typeof slug === 'string' && /^[A-Za-z0-9]{10}$/.test(slug));
-  check('publish: url = origin/r/slug', url === `https://pay.nanotab.dev/r/${slug}`);
-  check('publish: x402 echoes price+wallet',
-    JSON.stringify(j.x402?.accepts?.[0]||'').includes(WALLET));
-  check('publish: 201 x402 accepts shape',
-    j.x402?.accepts?.[0]?.scheme === 'exact' && j.x402?.accepts?.[0]?.payTo === WALLET &&
-    typeof j.x402?.accepts?.[0]?.amount === 'string');
+  check('publish: url = origin/r/slug', url === `https://nanotab.dev/r/${slug}`);
+  check('publish: 201 carries page_url + live status',
+    j.page_url === `https://nanotab.dev/p/${slug}` && j.status === 'live' && typeof j.abstract === 'string');
   const rec = JSON.parse(await kv.get(`r:${slug}`));
-  check('publish: KV record schema (paste, price, wallet, r2_key)',
-    rec.slug === slug && rec.source === 'paste' && rec.price_cents === '5' &&
+  check('publish: KV record schema (paste, price, wallet, r2_key, 1c min-fee stamp)',
+    rec.slug === slug && rec.source === 'paste' && rec.price_cents === '10' && rec.min_fee_units === '10000' &&
     rec.merchant_wallet === WALLET && rec.r2_key === `r/${slug}` &&
     rec.title === 'Q3 keyword pack' && rec.mime === 'text/markdown' &&
     rec.paid_calls === 0 && typeof rec.created_at === 'string');
@@ -136,8 +134,10 @@ let slug, url;
   check('get: 402 shape (v2, eip155:8453, per-listing payTo/amount, canonical url)',
     ch.x402Version === 2 && ch.resource?.url === url &&
     ch.accepts?.[0]?.network === 'eip155:8453' && ch.accepts[0].asset === USDC &&
-    ch.accepts[0].payTo === WALLET && ch.accepts[0].amount === '50000' &&
+    ch.accepts[0].payTo === WALLET && ch.accepts[0].amount === '100000' &&
     typeof ch.accepts[0].feeTo === 'string');
+  check('get: 402 stamped listing advertises 1c min (feeMin + extra.feeMinUnits)',
+    ch.accepts?.[0]?.feeMin === '$0.01' && ch.accepts?.[0]?.extra?.feeMinUnits === '10000');
   check('get: 402 nosniff + sandbox',
     r.headers.get('x-content-type-options') === 'nosniff' &&
     (r.headers.get('content-security-policy') || '').includes('sandbox'));
@@ -157,13 +157,26 @@ let slug, url;
   // no content, no counter. (Regression: this used to serve 200 authorized-logged.)
   // Settled-path coverage lives in test/settlement-failclosed.mjs (wrangler dev + fake RPC).
   const acct = privateKeyToAccount(generatePrivateKey());
-  const split = { feeTo: '0xc47b6d6a4137373ab169aeeedb95971d4939ef0b', feeAmount: '1000', merchantAmount: '49000' };
+  // Stamped $0.10 listing: fee = max(2% = 2000, 1¢ = 10000) → 10000 / 90000.
+  const split = { feeTo: '0xc47b6d6a4137373ab169aeeedb95971d4939ef0b', feeAmount: '10000', merchantAmount: '90000' };
   const proof = {
-    amount: '5', to: WALLET, asset: USDC, network: 'base', from: acct.address, split,
+    amount: '10', to: WALLET, asset: USDC, network: 'base', from: acct.address, split,
     signature: await acct.signMessage({
-      message: splitPaymentMessage({ to: WALLET, amount: '5', asset: USDC, feeTo: split.feeTo, feeAmount: split.feeAmount, merchantAmount: split.merchantAmount }),
+      message: splitPaymentMessage({ to: WALLET, amount: '10', asset: USDC, feeTo: split.feeTo, feeAmount: split.feeAmount, merchantAmount: split.merchantAmount }),
     }),
   };
+  // Pure-2% legs on the stamped listing must REJECT (fee amount wrong, need 10000).
+  const pureSplit = { feeTo: split.feeTo, feeAmount: '2000', merchantAmount: '98000' };
+  const pureProof = {
+    ...proof, split: pureSplit,
+    signature: await acct.signMessage({
+      message: splitPaymentMessage({ to: WALLET, amount: '10', asset: USDC, feeTo: pureSplit.feeTo, feeAmount: pureSplit.feeAmount, merchantAmount: pureSplit.merchantAmount }),
+    }),
+  };
+  r = await worker.fetch(req(`/r/${slug}`, { headers: { 'X-Payment': Buffer.from(JSON.stringify(pureProof)).toString('base64') } }), env, {});
+  const pureBody = await r.text();
+  check('get: stamped $0.10 pure-2% proof → 402 fee amount wrong (need 10000)',
+    r.status === 402 && pureBody.includes('fee amount wrong (need 10000'), `status=${r.status} body=${pureBody.slice(0, 140)}`);
   const goodPay = Buffer.from(JSON.stringify(proof)).toString('base64');
   r = await worker.fetch(req(`/r/${slug}`, { headers: { 'X-Payment': goodPay } }), env, {});
   const body = await r.text();
@@ -191,7 +204,7 @@ let slug, url;
   check('marketplace: 200 array with entry',
     r.status === 200 && Array.isArray(j) && j.length === 1 &&
     j[0].url === url && j[0].title === 'Q3 keyword pack' &&
-    j[0].price_usd === '0.05' && j[0].mime === 'text/markdown' && j[0].merchant === WALLET,
+    j[0].price_usd === '0.10' && j[0].mime === 'text/markdown' && j[0].merchant === WALLET,
     JSON.stringify(j).slice(0, 160));
 }
 
@@ -202,7 +215,7 @@ let slug, url;
   check('get: browser Accept → 200 teaser (Free preview + JSON-LD paywall markup)',
     htmlRes.status === 200 && (htmlRes.headers.get('content-type') || '').includes('text/html') &&
     htmlBody.includes('Free preview') && htmlBody.includes('isAccessibleForFree') &&
-    htmlBody.includes(`href="https://pay.nanotab.dev/p/${slug}"`) && htmlBody.includes('USDC'));
+    htmlBody.includes(`href="https://nanotab.dev/p/${slug}"`) && htmlBody.includes('USDC')); 
   const jsonRes = await worker.fetch(req(`/r/${slug}`, { headers: { accept: 'application/json' } }), env, {});
   check('get: JSON Accept → 402 JSON', jsonRes.status === 402 && (jsonRes.headers.get('content-type') || '').includes('json'));
   const starRes = await worker.fetch(req(`/r/${slug}`), env, {});
@@ -212,7 +225,7 @@ let slug, url;
   check('page: /marketplace → 200 HTML', mktPage.status === 200 && mktHtml.includes('Marketplace') && mktHtml.includes(slug));
   const home = await worker.fetch(req('/'), env, {});
   const homeHtml = await home.text();
-  check('page: / → 200 landing with paywall headline', home.status === 200 && homeHtml.includes('Paywall Any Link in seconds'));
+  check('page: / → 200 landing with paywall headline', home.status === 200 && homeHtml.includes('Create a paywall link for agents'));
   check('page: / step-flow (link → content/upload → price → wallet → Publish, no accounts)',
     homeHtml.includes('id="p-link"') && homeHtml.includes('id="p-body"') && homeHtml.includes('id="p-file"') &&
     homeHtml.includes('id="p-price"') && homeHtml.includes('id="p-payto"') && homeHtml.includes('Publish link') &&
@@ -248,13 +261,11 @@ let slug, url;
     devsHtml.includes('/v1/agent/submit') && devsHtml.includes('/agent-auth'));
   const locked = await worker.fetch(req('/agent-auth'), env, {});
   const lockedHtml = await locked.text();
-  check('page: /agent-auth without key → 403 owner-only page',
-    locked.status === 403 && lockedHtml.includes('Owner review is locked') && !lockedHtml.includes('/v1/agent/pending'));
+  check('page: /agent-auth manual review removed → 410 (every listing auto-reviewed)',
+    locked.status === 410 && lockedHtml.includes('manual review removed'));
   const queue = await worker.fetch(req(`/agent-auth?key=${ADMIN}`), env, {});
-  const queueHtml = await queue.text();
-  check('page: /agent-auth with key → 200 queue + owner banner, no cookie',
-    queue.status === 200 && queueHtml.includes('Agent authorization queue') && queueHtml.includes('You are viewing as owner') &&
-    queueHtml.includes('/v1/agent/pending') && queueHtml.includes('/v1/agent/review') && !queue.headers.get('set-cookie'));
+  check('page: /agent-auth with key → still 410 (no manual queue, no cookie)',
+    queue.status === 410 && !queue.headers.get('set-cookie'));
 }
 
 // --- SEO + AI discovery: free abstract, /p/ page, intent routing ---
@@ -269,11 +280,12 @@ let slug, url;
   const r = await worker.fetch(post({
     title: 'SEO sample: charge per read', mime: 'text/plain', price_cents: 25,
     merchant_wallet: WALLET, body_b64: Buffer.from(seoBody).toString('base64'),
+    rights_confirmed: true,
   }), env, {});
   const j = await r.json();
   const seoSlug = j.slug;
   check('seo: publish → 201 with abstract + page_url',
-    r.status === 201 && j.page_url === `https://pay.nanotab.dev/p/${seoSlug}` &&
+    r.status === 201 && j.page_url === `https://nanotab.dev/p/${seoSlug}` &&
     typeof j.abstract === 'string', JSON.stringify(j).slice(0, 160));
   const abs = j.abstract || '';
   check('seo: abstract is 2-4 sentences, ~200-400 chars',
@@ -291,7 +303,7 @@ let slug, url;
   check('seo: Googlebot /p/ → 200 + abstract + JSON-LD isAccessibleForFree:false + .paywall',
     res.status === 200 && html.includes('Free preview') && html.includes(abs.slice(0, 60)) &&
     html.includes('"isAccessibleForFree":false') && html.includes('"cssSelector":".paywall"') &&
-    html.includes(`<link rel="canonical" href="https://pay.nanotab.dev/p/${seoSlug}">`));
+    html.includes(`<link rel="canonical" href="https://nanotab.dev/p/${seoSlug}">`));
   check('seo: crawler page has NO paid body (no cloaking leak)',
     !html.includes(PAID_MARKER) && !html.includes('verifying the payout wallet') &&
     !html.includes('final paid paragraph'));
@@ -332,7 +344,7 @@ let slug, url;
   const robots = await res.text();
   check('seo: robots.txt allows search + AI crawlers, references sitemap',
     res.status === 200 && ['Googlebot', 'Bingbot', 'OAI-SearchBot', 'GPTBot', 'PerplexityBot', 'ClaudeBot', 'Google-Extended'].every((n) => robots.includes(`User-agent: ${n}`)) &&
-    robots.includes('Sitemap: https://pay.nanotab.dev/sitemap.xml'));
+    robots.includes('Sitemap: https://nanotab.dev/sitemap.xml')); 
   res = await worker.fetch(req('/sitemap.xml'), env, {});
   const smap = await res.text();
   check('seo: sitemap lists /p/ pages only (no /r/, no /v1/)',
@@ -346,7 +358,7 @@ let slug, url;
   const mkt = await (await worker.fetch(req('/v1/marketplace.json'), env, {})).json();
   const hit = mkt.find((e) => e.url.endsWith(`/r/${seoSlug}`));
   check('seo: marketplace.json carries page_url + abstract',
-    !!hit && hit.page_url === `https://pay.nanotab.dev/p/${seoSlug}` && typeof hit.abstract === 'string' && hit.abstract.length >= 150);
+    !!hit && hit.page_url === `https://nanotab.dev/p/${seoSlug}` && typeof hit.abstract === 'string' && hit.abstract.length >= 150);
 }
 
 // --- GET /publish + 404 ---
@@ -362,7 +374,7 @@ let slug, url;
   check('404: unknown route → 404 JSON', r2not.status === 404 && typeof (await r2not.json()).error === 'string');
 }
 
-// --- Agentic submissions: queued pending, 403 until owner approves ---
+// --- Agentic submissions: single auto-reviewed publish path (manual queue removed) ---
 {
   const agentPost = (path, body, key = AGENT_SECRET) => req(path, {
     method: 'POST',
@@ -373,91 +385,117 @@ let slug, url;
     title: 'agent dataset drop', mime: 'text/markdown', price_cents: 25,
     merchant_wallet: WALLET, body_b64: Buffer.from('# agent paid content').toString('base64'),
     agent_name: 'selftest-agent', source_url: 'https://example.com/dataset',
+    rights_confirmed: true,
   };
+  const cleanupA = (s) => { try { kv.store.delete(`r:${s}`); } catch {} try { r2.store.delete(`r/${s}`); } catch {} try { kv.store.delete(`rb:${s}`); } catch {} };
 
+  // /v1/agent/submit is an alias of the one publish path: accountless, so a
+  // missing/wrong agent key just publishes as a plain (paste) listing; a
+  // correct key only adds agent identity + badge fields. No manual queue.
   let r = await worker.fetch(agentPost('/v1/agent/submit', agentBody, null), env, {});
-  check('agent: submit without key → 401', r.status === 401);
-  r = await worker.fetch(agentPost('/v1/agent/submit', agentBody, 'wrong'), env, {});
-  check('agent: submit wrong key → 401', r.status === 401);
+  let jn = await r.json().catch(() => ({}));
+  check('agent: submit without key → 201 live as paste (key only adds identity)',
+    r.status === 201 && jn.status === 'live' && /^[A-Za-z0-9]{10}$/.test(jn.slug || ''), `status=${r.status}`);
+  if (jn.slug) { const nrec = JSON.parse(await kv.get(`r:${jn.slug}`)); check('agent: no-key record has no agent badge', nrec.source === 'paste' && nrec.created_by_agent === undefined); cleanupA(jn.slug); }
   r = await worker.fetch(agentPost('/v1/agent/submit', { ...agentBody, merchant_wallet: '0xZZZ' }), env, {});
   check('agent: submit bad wallet → 400', r.status === 400);
+  r = await worker.fetch(agentPost('/v1/agent/submit', { ...agentBody, price_cents: 9 }), env, {});
+  check('agent: submit price 9 (below $0.10 floor) → 400', r.status === 400);
 
   r = await worker.fetch(agentPost('/v1/agent/submit', agentBody), env, {});
   const aj = await r.json();
-  check('agent: submit valid → 202 pending', r.status === 202 && aj.status === 'pending' && /^[A-Za-z0-9]{10}$/.test(aj.slug || ''), JSON.stringify(aj).slice(0, 140));
+  check('agent: submit with key → 201 live (auto-reviewed, no queue)', r.status === 201 && aj.status === 'live' && /^[A-Za-z0-9]{10}$/.test(aj.slug || ''), JSON.stringify(aj).slice(0, 140));
   const aslug = aj.slug;
   const arec = JSON.parse(await kv.get(`r:${aslug}`));
-  check('agent: KV record pending + agent badge fields',
-    arec.status === 'pending' && arec.source === 'agent' && arec.created_by_agent === true &&
-    arec.agent_name === 'selftest-agent' && arec.source_url === 'https://example.com/dataset');
+  check('agent: KV record live + agent badge fields + 1c stamp',
+    arec.status === 'live' && arec.source === 'agent' && arec.created_by_agent === true &&
+    arec.agent_name === 'selftest-agent' && arec.source_url === 'https://example.com/dataset' && arec.min_fee_units === '10000');
 
-  // Unapproved: 403 for agents and browsers, never 402 terms or content.
+  // Live immediately: normal 402 flow + badge surfaces (no pending state).
   r = await worker.fetch(req(`/r/${aslug}`), env, {});
-  const pend = await r.json();
-  check('agent: pending fetch → 403 pending (no payTo leak)', r.status === 403 && pend.status === 'pending' && !JSON.stringify(pend).includes(WALLET));
+  check('agent: live fetch → 402 paywall', r.status === 402);
   r = await worker.fetch(req(`/r/${aslug}`, { headers: { accept: 'text/html' } }), env, {});
-  check('agent: pending browser fetch → 403 HTML', r.status === 403 && (await r.text()).includes('Pending approval'));
-  r = await worker.fetch(req(`/r/${aslug}`, { headers: { 'X-Payment': 'AAAA' } }), env, {});
-  check('agent: pending fetch with payment header → still 403', r.status === 403);
+  check('agent: teaser shows Created by agent badge', r.status === 200 && (await r.text()).includes('Created by agent'));
   let mkt = await (await worker.fetch(req('/v1/marketplace.json'), env, {})).json();
-  check('agent: marketplace excludes pending', !mkt.some((e) => e.url.endsWith(`/r/${aslug}`)));
-
-  // Review queue is owner-gated by ADMIN_KEY (header or ?key=).
-  r = await worker.fetch(req('/v1/agent/pending'), env, {});
-  check('agent: pending list without key → 403', r.status === 403);
-  r = await worker.fetch(req('/v1/agent/pending', { headers: { 'X-Admin-Key': 'wrong' } }), env, {});
-  check('agent: pending list wrong key → 403', r.status === 403);
-  r = await worker.fetch(req('/v1/agent/pending', { headers: { cookie: 'nt_sess=' + 'a'.repeat(64) } }), env, {});
-  check('agent: pending list with cookie only → 403 (no sessions)', r.status === 403);
-  r = await worker.fetch(req('/v1/agent/pending', { headers: { 'X-Admin-Key': ADMIN } }), env, {});
-  const queue = await r.json();
-  check('agent: pending list with reviewer key → 200 with submission',
-    r.status === 200 && Array.isArray(queue) && queue.some((e) => e.slug === aslug && e.agent_name === 'selftest-agent'));
-
-  const review = (body, key = ADMIN) => req('/v1/agent/review', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...(key !== null ? { 'X-Admin-Key': key } : {}) },
-    body: JSON.stringify(body),
-  });
-  r = await worker.fetch(review({ slug: aslug, action: 'maybe' }), env, {});
-  check('agent: review bad action → 400', r.status === 400);
-  r = await worker.fetch(review({ slug: aslug, action: 'approve' }, null), env, {});
-  check('agent: review without key → 403', r.status === 403);
-  r = await worker.fetch(review({ slug: aslug, action: 'approve' }), env, {});
-  const rv = await r.json();
-  check('agent: approve → 200 live', r.status === 200 && rv.status === 'live', JSON.stringify(rv).slice(0, 120));
-  r = await worker.fetch(review({ slug: aslug, action: 'approve' }), env, {});
-  check('agent: re-review approved → 409', r.status === 409);
-
-  // Approved: normal 402 flow + badge surfaces.
-  r = await worker.fetch(req(`/r/${aslug}`), env, {});
-  check('agent: approved fetch → 402 paywall', r.status === 402);
-  r = await worker.fetch(req(`/r/${aslug}`, { headers: { accept: 'text/html' } }), env, {});
-  check('agent: approved teaser shows Created by agent badge', r.status === 200 && (await r.text()).includes('Created by agent'));
-  mkt = await (await worker.fetch(req('/v1/marketplace.json'), env, {})).json();
   const hit = mkt.find((e) => e.url.endsWith(`/r/${aslug}`));
-  check('agent: marketplace lists approved with badge flag', !!hit && hit.created_by_agent === true);
+  check('agent: marketplace lists live agent link with badge flag', !!hit && hit.created_by_agent === true);
 
-  // Rejected: never publishes, reads as unknown.
-  r = await worker.fetch(agentPost('/v1/agent/submit', { ...agentBody, title: 'spammy agent drop' }), env, {});
-  const rslug = (await r.json()).slug;
-  r = await worker.fetch(review({ slug: rslug, action: 'reject' }), env, {});
-  check('agent: reject → 200 rejected', r.status === 200 && (await r.json()).status === 'rejected');
-  r = await worker.fetch(req(`/r/${rslug}`), env, {});
-  check('agent: rejected fetch → 404', r.status === 404);
-  mkt = await (await worker.fetch(req('/v1/marketplace.json'), env, {})).json();
-  check('agent: marketplace excludes rejected', !mkt.some((e) => e.url.endsWith(`/r/${rslug}`)));
+  // Manual review routes are gone (410 for every caller).
+  r = await worker.fetch(req('/v1/agent/pending'), env, {});
+  check('agent: pending list → 410 manual review removed', r.status === 410);
+  r = await worker.fetch(req('/v1/agent/review', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'X-Admin-Key': ADMIN },
+    body: JSON.stringify({ slug: aslug, action: 'approve' }),
+  }), env, {});
+  check('agent: review → 410 manual review removed', r.status === 410);
 
   // Human links still publish instantly alongside the queue.
   const rec = JSON.parse(await kv.get(`r:${slug}`));
   check('human: earlier publish is live instantly', rec.status === 'live' && rec.source === 'paste');
 }
 
-// --- Account routes are gone; owner review needs ADMIN_KEY only ---
+// --- Account routes are gone; manual review removed (410) ---
 {
   const noAdminEnv = { AGENT_KEY: AGENT_SECRET, NANOTAB_FEE_BPS: '200', NANOTAB_LISTINGS: kv, NANOTAB_CONTENT: r2 };
   const r = await worker.fetch(req('/v1/agent/pending', { headers: { 'X-Admin-Key': ADMIN } }), noAdminEnv, {});
-  check('removed: review with ADMIN_KEY unset → 403 (fail closed)', r.status === 403);
+  check('removed: manual review → 410 (no admin queue)', r.status === 410);
+}
+
+// --- 1¢ minimum fee: grandfathering, stats, well-known, demo, browser math ---
+{
+  // Founding listing: KV record WITHOUT the stamp at $0.05 (every pre-change
+  // record). Pure 2% forever; 402 omits feeMin fields; pure signed proof
+  // passes split verify (→ settlement_required, never fee-wrong).
+  const GF = 'LegacyLst1';
+  const gfBytes = new TextEncoder().encode('# legacy\nfounding content');
+  await kv.put(`r:${GF}`, JSON.stringify({
+    slug: GF, title: 'legacy founding listing', mime: 'text/markdown', bytes: gfBytes.length,
+    r2_key: `r/${GF}`, price_cents: '5', merchant_wallet: WALLET,
+    created_at: '2026-11-01T00:00:00.000Z', paid_calls: 0, source: 'paste', status: 'live',
+    abstract: 'Legacy founding listing abstract for the grandfathering check.',
+  }));
+  await r2.put(`r/${GF}`, gfBytes);
+  let r = await worker.fetch(req(`/r/${GF}`), env, {});
+  const gf402 = await r.json().catch(() => ({}));
+  check('minfee: grandfathered $0.05 → 402 pure (no feeMin fields, gross amount)',
+    r.status === 402 && gf402.accepts?.[0]?.feeMin === undefined && gf402.accepts?.[0]?.extra?.feeMinUnits === undefined &&
+    gf402.accepts?.[0]?.amount === '50000');
+  const gfAcct = privateKeyToAccount(generatePrivateKey());
+  const gfSplit = { feeTo: '0xc47b6d6a4137373ab169aeeedb95971d4939ef0b', feeAmount: '1000', merchantAmount: '49000' };
+  const gfProof = {
+    amount: '5', to: WALLET, asset: USDC, network: 'base', from: gfAcct.address, split: gfSplit,
+    signature: await gfAcct.signMessage({
+      message: splitPaymentMessage({ to: WALLET, amount: '5', asset: USDC, feeTo: gfSplit.feeTo, feeAmount: gfSplit.feeAmount, merchantAmount: gfSplit.merchantAmount }),
+    }),
+  };
+  r = await worker.fetch(req(`/r/${GF}`, { headers: { 'X-Payment': Buffer.from(JSON.stringify(gfProof)).toString('base64') } }), env, {});
+  const gfBody = await r.text();
+  check('minfee: grandfathered pure-2% signed proof passes split (settlement_required, not fee-wrong)',
+    r.status === 402 && gfBody.includes('settlement_required') && !gfBody.includes('fee amount wrong'),
+    `status=${r.status} body=${gfBody.slice(0, 140)}`);
+  // Browser checkout math: stamped page injects MINUNITS=10000 + max(); founding injects 0.
+  r = await worker.fetch(req(`/p/${slug}`, { headers: { accept: 'text/html' } }), env, {});
+  const stampedHtml = await r.text();
+  check('minfee: stamped teaser injects MINUNITS=10000 with max() fee math',
+    stampedHtml.includes('MINUNITS=10000') && stampedHtml.includes('pureFee>minFee'));
+  r = await worker.fetch(req(`/p/${GF}`, { headers: { accept: 'text/html' } }), env, {});
+  check('minfee: grandfathered teaser injects MINUNITS=0 (pure bps)',
+    r.status === 200 && (await r.text()).includes('MINUNITS=0,'));
+  // Demo listing stays unstamped/pure.
+  r = await worker.fetch(req('/r/DemoSample'), env, {});
+  const demo402 = await r.json().catch(() => ({}));
+  check('minfee: demo listing 402 omits feeMin (unstamped, pure)',
+    r.status === 402 && demo402.accepts?.[0]?.feeMin === undefined && demo402.accepts?.[0]?.extra?.feeMinUnits === undefined);
+  // /stats + /.well-known advertise env-seeded min values.
+  r = await worker.fetch(req('/stats'), env, {});
+  const stats = await r.json().catch(() => ({}));
+  check('minfee: /stats fee_bps=200 fee_min_units=10000 min_price_cents=10',
+    stats.fee_bps === 200 && stats.fee_min_units === 10000 && stats.min_price_cents === 10, JSON.stringify(stats).slice(0, 160));
+  r = await worker.fetch(req('/.well-known/x402'), env, {});
+  const wk = await r.json().catch(() => ({}));
+  check('minfee: /.well-known advertises feeMin + extra.feeMinUnits from env',
+    wk.accepts?.[0]?.feeMin === '$0.01' && wk.accepts?.[0]?.extra?.feeMinUnits === '10000');
+  kv.store.delete(`r:${GF}`); r2.store.delete(`r/${GF}`);
 }
 
 process.exit(fail ? 1 : 0);

@@ -160,7 +160,8 @@ const pdfFile = (s) => new File([Buffer.from(s, 'latin1')], 'doc.pdf', { type: '
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
   const good = (body_b64, mime = 'text/markdown') => ({
-    title: 'ingest check', mime, price_cents: 5, merchant_wallet: WALLET, body_b64,
+    title: 'ingest check', mime, price_cents: 10, merchant_wallet: WALLET, body_b64,
+    rights_confirmed: true,
   });
   let r = await worker.fetch(post(good(Buffer.from('s'.repeat(200001)).toString('base64'))), env, {});
   check('publish: markdown >200k chars → 400', r.status === 400);
@@ -173,20 +174,20 @@ const pdfFile = (s) => new File([Buffer.from(s, 'latin1')], 'doc.pdf', { type: '
 
 // --- ingest UI: /publish is the document-first path, / wizard matches ---
 {
-  const get = (path) => worker.fetch(new Request(`https://pay.nanotab.dev${path}`), env, {});
+  const get = (path) => worker.fetch(new Request(`https://nanotab.dev${path}`), env, {}); // canonical host (legacy host 301s page GETs)
   let r = await get('/publish');
   let html = await r.text();
   check('page: /publish → 200 ingest-first flow',
-    r.status === 200 && html.includes('Publish your document') && html.includes('id="f-drop"') &&
+    r.status === 200 && html.includes('Publish in seconds') && html.includes('id="f-drop"') &&
     html.includes('id="f-file"') && html.includes('/v1/ingest') && html.includes('<form') &&
     html.includes('textarea') && html.includes('/v1/publish') && html.includes('curl'));
   check('page: /publish → paste + preview + counts + title + free preview',
     html.includes('id="f-body"') && html.includes('id="f-preview"') && html.includes('id="f-counts"') &&
     html.includes('id="f-title"') && html.includes('Free preview') && html.includes('id="f-abstract"'));
   check('page: /publish → demoted URL, price presets, wallet, result panel',
-    html.includes('Advanced — I already host this') && html.includes('Gating only covers the copy served through NanoTab') &&
-    html.includes('data-price="0.05"') && html.includes('Generate instant wallet') && html.includes('id="p-pk" type="password"') &&
-    html.includes('Agent paywall link (HTTP 402)') && html.includes('Copy test curl') && html.includes('Human page (free preview)'));
+    html.includes('Already hosted somewhere?') && html.includes('Only the NanoTab copy is gated') &&
+    html.includes('data-price="0.10"') && html.includes('Generate wallet') && html.includes('id="p-pk" type="password"') &&
+    html.includes('Paywall link for agents') && html.includes('Copy test curl') && html.includes('Preview page'));
   check('page: /publish → sandboxed (scripts + modals only)',
     (r.headers.get('content-security-policy') || '').includes('sandbox'));
   r = await get('/');

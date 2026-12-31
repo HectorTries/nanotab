@@ -17,6 +17,7 @@ export interface VerifyBuyerTxOpts {
   merchantWallet: string; // gateway env var, or per-listing wallet from KV
   feeTo: string; // feeRecipientFor(...) result
   feeBps?: number; // default PROTOCOL_FEE_BPS (200)
+  minFeeUnits?: bigint; // default 0n = pure bps; stamped hosted listings pass 10000n ($0.01)
   txHash: string;
   amountCents: string;
 }
@@ -36,12 +37,18 @@ export async function verifyBuyerTx(opts: VerifyBuyerTxOpts): Promise<{ payer: s
     merchantWallet,
     feeTo,
     feeBps = PROTOCOL_FEE_BPS,
+    minFeeUnits = 0n,
     txHash,
     amountCents,
   } = opts;
   if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) throw new Error('invalid txHash format');
   const gross = centsToUnits(amountCents);
-  const feeUnits = (gross * BigInt(feeBps)) / 10_000n;
+  const pureFeeUnits = (gross * BigInt(feeBps)) / 10_000n;
+  const feeUnits = pureFeeUnits > minFeeUnits ? pureFeeUnits : minFeeUnits;
+  // Fail closed, mirroring pure.ts verifyFeeSplit: 0 < fee < gross always.
+  if (!(feeUnits > 0n && feeUnits < gross)) {
+    throw new Error(`fee amount impossible (need 0 < fee < ${gross} units gross, computed ${feeUnits})`);
+  }
   const netUnits = gross - feeUnits;
   const client = createPublicClient({ chain: base, transport: http(rpcUrl) });
   // The payer often fetches within a second of the wallet reporting success;

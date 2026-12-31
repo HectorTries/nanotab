@@ -9,6 +9,8 @@ compatibility_date = "2025-06-01"
 # Local dev: wrangler dev --var ADMIN_KEY:dev-admin --var AGENT_KEY:dev-agent
 [vars]
 NANOTAB_FEE_BPS = "200"
+NANOTAB_MIN_FEE_UNITS = "10000"
+MIN_PRICE_CENTS = "10"
 MAX_PRICE_CENTS = "10000"
 NETWORK = "base"
 ASSET = "0x833589fcD6eDB6e08f4C7c32d4f71B54BdA4B4E5"

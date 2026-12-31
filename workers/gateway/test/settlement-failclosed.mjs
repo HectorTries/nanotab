@@ -108,7 +108,8 @@ try {
   r = await fetch(`${GW}/hello`);
   body = await r.text();
   let parsed = {};
-  try { parsed = JSON.parse(r.headers.get('Payment-Required') || '{}'); } catch {}
+  // Payment-Required is base64-encoded JSON (x402 v2): decode before asserting.
+  try { parsed = JSON.parse(Buffer.from(r.headers.get('Payment-Required') || '', 'base64').toString('utf8')); } catch {}
   check('no header → 402 + Payment-Required header w/ USDC name/version',
     r.status === 402 && parsed.accepts?.[0]?.extra?.name === 'USD Coin' && parsed.accepts[0].extra.version === '2',
     `status=${r.status}`);

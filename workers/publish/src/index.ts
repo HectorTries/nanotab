@@ -32,6 +32,7 @@ import { verifyMessage, type Address, type Hex } from 'viem';
 import {
   NANOTAB_NETWORK_CAIP2,
   PROTOCOL_FEE_BPS,
+  PROTOCOL_MIN_FEE_UNITS,
   USDC_BASE_MAINNET,
   ERC20_TRANSFER_TOPIC,
   centsToUnits,
@@ -91,6 +92,8 @@ interface Env {
   ADMIN_KEY?: string; // owner review key (wrangler secret ONLY); protects /agent-auth + /v1/agent/pending + /v1/agent/review; unset → review disabled (fail closed)
   AGENT_KEY?: string; // agent submission key (wrangler secret ONLY); unset → agent submissions disabled (fail closed)
   NANOTAB_FEE_BPS?: string; // e.g. "200" = 2% (default 200)
+  NANOTAB_MIN_FEE_UNITS?: string; // min fee stamped on NEW listings, USDC base units (default "10000" = $0.01); absent on a listing = pure bps forever
+  MIN_PRICE_CENTS?: string; // publish price floor for new listings (default "10" = $0.10)
   MAX_PRICE_CENTS?: string; // publish price cap (default "10000" = $100)
   BASE_RPC_URL?: string; // optional custom Base RPC
   TYPESAFE_API_KEY?: string; // TypeSafe Jev auto-reviewer key (wrangler secret ONLY); unset/error → fail open to manual queue
@@ -110,6 +113,10 @@ interface Listing {
   r2_key: string;
   price_cents: string;
   merchant_wallet: string;
+  // 1¢ minimum-fee stamp (USDC base units, string). Written once at creation
+  // on listings created after the min-fee change; ABSENT on every founding
+  // listing → pure bps fee forever. Never mutated after creation.
+  min_fee_units?: string;
   created_at: string;
   paid_calls: number;
   source: 'paste' | 'agent';
@@ -156,6 +163,24 @@ interface JevVerdict {
 
 function isLive(l: Listing): boolean {
   return !l.status || l.status === 'live';
+}
+
+// Min-fee plumbing. The env values only seed the stamp for NEW listings and
+// feed /stats + /.well-known; changing them later never mutates stamped
+// records. Absent stamp (every founding listing) = 0n = pure bps forever.
+function envMinFeeUnits(env: Env): bigint {
+  return BigInt(env.NANOTAB_MIN_FEE_UNITS ?? String(PROTOCOL_MIN_FEE_UNITS));
+}
+function envMinPriceCents(env: Env): number {
+  return Number(env.MIN_PRICE_CENTS ?? '10');
+}
+function listingMinFeeUnits(l: Listing): bigint {
+  if (!l.min_fee_units) return 0n;
+  const v = BigInt(l.min_fee_units); // malformed stamp throws — fail closed
+  return v > 0n ? v : 0n;
+}
+function feeMinUsd(units: bigint): string {
+  return `$${(Number(units) / 1_000_000).toFixed(2)}`;
 }
 
 const MIME_ALLOWLIST = [
@@ -432,6 +457,9 @@ function listingCdpBazaar(l: Listing) {
 // copy must be the plain x402 exact requirements.
 // NOTE: CDP exact settles the GROSS amount to payTo — the 2% NanoTab fee is
 // NOT split on this rail (waived); the self-settled rail still splits.
+// The 1¢ minimum fee on stamped listings is likewise waived here: the
+// facilitator settles one gross authorization and cannot split a fee leg,
+// so facilitator copies must stay plain exact with no fee fields.
 function listingCdpRequirements(l: Listing) {
   const priceUnits = centsToUnits(l.price_cents).toString();
   return {
@@ -452,6 +480,8 @@ function listingCdpRequirements(l: Listing) {
 
 function listing402Body(_reqUrl: string, l: Listing, feeBps: number, feeTo: string) {
   const priceUnits = centsToUnits(l.price_cents).toString();
+  const minFeeUnits = listingMinFeeUnits(l);
+  const stamped = minFeeUnits > 0n;
   const desc = listingDesc(l);
   const inputBody = listingInputBody();
   const bazaar = { inputSchema: inputBody }; // legacy alias (some clients read accepts[].bazaar.inputSchema)
@@ -471,9 +501,13 @@ function listing402Body(_reqUrl: string, l: Listing, feeBps: number, feeTo: stri
         mimeType: l.mime,
         fee: `${feeBps / 100}%`,
         feeTo,
+        // Stamped (new) listings advertise the 1¢ minimum; founding listings
+        // omit both fields and stay pure bps. The CDP facilitator copy
+        // (listingCdpRequirements) never carries fee fields.
+        ...(stamped ? { feeMin: feeMinUsd(minFeeUnits) } : {}),
         bazaar,
         // EIP-712 USDC name/version so x402 clients can build exact-transfer authorizations.
-        extra: { fee: `${feeBps / 100}%`, feeTo, name: 'USD Coin', version: '2' },
+        extra: { fee: `${feeBps / 100}%`, feeTo, ...(stamped ? { feeMinUnits: minFeeUnits.toString() } : {}), name: 'USD Coin', version: '2' },
       },
     ],
     extensions: { bazaar: listingCdpBazaar(l) },
@@ -713,7 +747,7 @@ function requireAdmin(req: Request, env: Env): string {
 }
 
 // Shared body validation for human publishes and agent submissions.
-function parsePublishBody(body: any, maxPrice: number): {
+function parsePublishBody(body: any, maxPrice: number, minPrice: number = 10): {
   title: string; mime: string; price_cents: number; merchant_wallet: string;
   bytes: Uint8Array; b64: string; source_url?: string; agent_name?: string; abstract?: string;
 } {
@@ -722,8 +756,8 @@ function parsePublishBody(body: any, maxPrice: number): {
   if (!MIME_ALLOWLIST.includes(body?.mime)) {
     throw new HttpErr(400, `unsupported mime (need one of: ${MIME_ALLOWLIST.join(', ')})`);
   }
-  if (!Number.isInteger(body?.price_cents) || body.price_cents < 1 || body.price_cents > maxPrice) {
-    throw new HttpErr(400, `invalid price_cents (int 1–${maxPrice})`);
+  if (!Number.isInteger(body?.price_cents) || body.price_cents < minPrice || body.price_cents > maxPrice) {
+    throw new HttpErr(400, `invalid price_cents (int ${minPrice}–${maxPrice}: new listings are priced $${(minPrice / 100).toFixed(2)} or more)`);
   }
   if (typeof body?.merchant_wallet !== 'string' || !WALLET_RE.test(body.merchant_wallet)) {
     throw new HttpErr(400, 'invalid merchant_wallet (need 0x + 40 hex)');
@@ -883,7 +917,7 @@ async function handlePublish(req: Request, env: Env): Promise<Response> {
   if (body?.rights_confirmed !== true) {
     throw new HttpErr(400, 'You must confirm that you own the content or have permission to sell access to it.');
   }
-  const p = parsePublishBody(body, maxPrice);
+  const p = parsePublishBody(body, maxPrice, envMinPriceCents(env));
   const slug = await freshSlug(kv);
 
   // One publish path: every listing is queued for review. An optional agent
@@ -923,6 +957,9 @@ async function handlePublish(req: Request, env: Env): Promise<Response> {
     r2_key: `r/${slug}`,
     price_cents: String(p.price_cents),
     merchant_wallet: p.merchant_wallet,
+    // 1¢ minimum-fee stamp for every listing created after this change.
+    // Founding listings (absent stamp) keep pure 2% forever — never mutated.
+    min_fee_units: env.NANOTAB_MIN_FEE_UNITS ?? String(PROTOCOL_MIN_FEE_UNITS),
     created_at: new Date().toISOString(),
     paid_calls: 0,
     source: isAgent ? 'agent' : 'paste',
@@ -1083,7 +1120,7 @@ async function handleAgentSubmit(req: Request, env: Env): Promise<Response> {
     throw new HttpErr(400, 'invalid JSON body');
   }
   const maxPrice = Number(env.MAX_PRICE_CENTS ?? '10000');
-  const p = parsePublishBody(body, maxPrice);
+  const p = parsePublishBody(body, maxPrice, envMinPriceCents(env));
   const agentName = p.agent_name ?? 'agent';
 
   // Hard blocks (code, skip Jev): spam domain, hourly rate, rejected resubmit.
@@ -1117,6 +1154,8 @@ async function handleAgentSubmit(req: Request, env: Env): Promise<Response> {
     r2_key: `r/${slug}`,
     price_cents: String(p.price_cents),
     merchant_wallet: p.merchant_wallet,
+    // 1¢ minimum-fee stamp (see handlePublish) — written once at creation.
+    min_fee_units: env.NANOTAB_MIN_FEE_UNITS ?? String(PROTOCOL_MIN_FEE_UNITS),
     created_at: new Date().toISOString(),
     paid_calls: 0,
     source: 'agent',
@@ -1424,6 +1463,9 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
 
   const feeBps = Number(env.NANOTAB_FEE_BPS ?? String(PROTOCOL_FEE_BPS));
   const feeTo = feeRecipientFor(env.FEE_WALLET);
+  // 1¢ minimum applies only to stamped listings; absent stamp = pure bps
+  // (founding listings, demo) forever. CDP rail below stays waived.
+  const minFeeUnits = listingMinFeeUnits(listing);
 
   // CDP rail first: an x402 exact payload (payload.authorization +
   // payload.signature) in PAYMENT-SIGNATURE (X-Payment as fallback carrier)
@@ -1445,7 +1487,7 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
     const origin = CANONICAL_ORIGIN;
     if (classifyUnpaid(req) === 'teaser') {
       const abstract = await ensureAbstract(kv, r2, listing);
-      return new Response(publicListingHtml(origin, listing, abstract, feeBps, feeTo), {
+      return new Response(publicListingHtml(origin, listing, abstract, feeBps, feeTo, minFeeUnits), {
         status: 200,
         headers: {
           'content-type': 'text/html; charset=utf-8',
@@ -1466,7 +1508,7 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
   try {
     proof = verifyPayment(header, listing.merchant_wallet, listing.price_cents);
     // Atomic split enforcement: fee leg present + exact BEFORE signature.
-    ({ feeUnits, netUnits } = verifyFeeSplit(proof, listing.price_cents, feeBps, env.FEE_WALLET));
+    ({ feeUnits, netUnits } = verifyFeeSplit(proof, listing.price_cents, feeBps, env.FEE_WALLET, minFeeUnits));
     // FAIL CLOSED: payer identity + EIP-191 signature are mandatory.
     // (Previously a missing `from` skipped the signature check entirely.)
     if (!proof.from || !WALLET_RE.test(proof.from)) {
@@ -1533,6 +1575,7 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
         merchantWallet: listing.merchant_wallet,
         feeTo,
         feeBps,
+        minFeeUnits,
         txHash: proof.txHash,
         amountCents: listing.price_cents,
       });
@@ -1846,9 +1889,13 @@ function articleShell(title: string, l: Listing, kicker: string, metaHtml: strin
 <div class="article"><div class="kicker">${kicker}</div><h1>${escHtml(l.title)}</h1><p class="meta">${metaHtml}</p>${bodyHtml}${footerHtml}</div></body></html>`;
 }
 
-function publicListingHtml(origin: string, l: Listing, abstract: string, feeBps: number, feeTo: string): string {
+function publicListingHtml(origin: string, l: Listing, abstract: string, feeBps: number, feeTo: string, minFeeUnits: bigint = 0n): string {
   const priceUsd = (Number(l.price_cents) / 100).toFixed(2);
-  const netUsd = ((Number(l.price_cents) * (10_000 - feeBps)) / 10_000 / 100).toFixed(2);
+  // Seller net mirrors the server split exactly: fee = max(pure bps, min units).
+  const grossUnits = centsToUnits(l.price_cents);
+  const pureFeeUnits = (grossUnits * BigInt(feeBps)) / 10_000n;
+  const feeUnits = pureFeeUnits > minFeeUnits ? pureFeeUnits : minFeeUnits;
+  const netUsd = (Number(grossUnits - feeUnits) / 1_000_000).toFixed(2);
   const shortWallet = `${l.merchant_wallet.slice(0, 6)}…${l.merchant_wallet.slice(-4)}`;
   const canonical = `${origin}/p/${l.slug}`;
   const payUrl = `${origin}/r/${l.slug}`;
@@ -1905,7 +1952,7 @@ GET same URL + X-Payment proof  →  200 full content</pre>
 
 <script>
 (function(){
- var PRICE=${Number(l.price_cents)}, BPS=${feeBps}, MERCHANT='${l.merchant_wallet}', FEE_TO='${feeTo}', SLUG='${l.slug}', ASSET='${USDC_BASE_MAINNET}';
+ var PRICE=${Number(l.price_cents)}, BPS=${feeBps}, MINUNITS=${minFeeUnits.toString()}, MERCHANT='${l.merchant_wallet}', FEE_TO='${feeTo}', SLUG='${l.slug}', ASSET='${USDC_BASE_MAINNET}';
  var USDC='0x833589fCD6eDb6E08f4c7C32D4f71B54bda02913';
  var btn=document.getElementById('unlock-btn'), st=document.getElementById('pay-status');
  function say(m){ if(st) st.textContent=m; }
@@ -1922,14 +1969,14 @@ GET same URL + X-Payment proof  →  200 full content</pre>
      var accts=await rpc('eth_requestAccounts',[]); var from=accts[0];
      try { await rpc('wallet_switchEthereumChain',[{chainId:'0x2105'}]); }
      catch(e){ if(e&&e.code===4902){ await rpc('wallet_addEthereumChain',[{chainId:'0x2105',chainName:'Base',nativeCurrency:{name:'Ether',symbol:'ETH',decimals:18},rpcUrls:['https://mainnet.base.org'],blockExplorerUrls:['https://basescan.org']}]); } else { throw e; } }
-     var gross=BigInt(PRICE)*10000n; var fee=gross*BigInt(BPS)/10000n; var net=gross-fee;
+     var gross=BigInt(PRICE)*10000n; var pureFee=gross*BigInt(BPS)/10000n; var minFee=BigInt(MINUNITS); var fee=pureFee>minFee?pureFee:minFee; if(!(fee>0n&&fee<gross)) throw new Error('fee amount impossible for this price'); var net=gross-fee;
      var msg='nanotab-x402|network=base|to='+MERCHANT+'|amountCents='+PRICE+'|asset='+ASSET+'|feeTo='+FEE_TO+'|fee='+fee.toString()+'|net='+net.toString();
      say('Confirm the payment message in your wallet…');
      var sig=await rpc('personal_sign',[utf8Hex(msg),from]);
      say('Sending payment to the seller…');
      var tx1=await rpc('eth_sendTransaction',[{from:from,to:USDC,data:transferData(MERCHANT,net),value:'0x0'}]);
      await waitFor(tx1);
-     say('Sending the 2% platform fee…');
+     say('Sending the platform fee…');
      var tx2=await rpc('eth_sendTransaction',[{from:from,to:USDC,data:transferData(FEE_TO,fee),value:'0x0'}]);
      await waitFor(tx2);
      say('Payment confirmed. Unlocking…');
@@ -2020,6 +2067,8 @@ async function handleStats(req: Request, env: Env): Promise<Response> {
       pending_agent_listings: allListings.filter((l) => l.status === 'pending').length,
       fee_wallet: feeRecipientFor(env.FEE_WALLET),
       fee_bps: Number(env.NANOTAB_FEE_BPS ?? String(PROTOCOL_FEE_BPS)),
+      fee_min_units: Number(envMinFeeUnits(env)),
+      min_price_cents: envMinPriceCents(env),
     },
     { headers: { 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60' } }
   );
@@ -2062,6 +2111,7 @@ function handleWellKnown(req: Request, env: Env): Response {
   const origin = CANONICAL_ORIGIN;
   const feeBps = Number(env.NANOTAB_FEE_BPS ?? String(PROTOCOL_FEE_BPS));
   const feeTo = feeRecipientFor(env.FEE_WALLET);
+  const minFeeUnits = envMinFeeUnits(env);
   const inputBody = {
     type: 'object',
     properties: {
@@ -2086,8 +2136,9 @@ function handleWellKnown(req: Request, env: Env): Response {
           mimeType: 'application/json',
           fee: `${feeBps / 100}%`,
           feeTo,
+          ...(minFeeUnits > 0n ? { feeMin: feeMinUsd(minFeeUnits) } : {}),
           bazaar: { inputSchema: inputBody },
-          extra: { fee: `${feeBps / 100}%`, feeTo, name: 'USD Coin', version: '2' },
+          extra: { fee: `${feeBps / 100}%`, feeTo, ...(minFeeUnits > 0n ? { feeMinUnits: minFeeUnits.toString() } : {}), name: 'USD Coin', version: '2' },
         },
       ],
       extensions: {

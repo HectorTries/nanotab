@@ -11,10 +11,14 @@
 // MAINNET: proofs are real EIP-191 signatures over the canonical payment message.
 // Set NANOTAB_TEST_KEY to a throwaway dev key to generate valid sigs locally
 // (NEVER a funded mainnet key). Without it, only the 402-reject paths are tested.
+import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import {
+  ERC20_TRANSFER_TOPIC,
   NANOTAB_NETWORK_CAIP2,
   NANOTAB_PROTOCOL_WALLET,
+  PROTOCOL_MIN_FEE_UNITS,
   USDC_BASE_MAINNET,
   centsToUnits,
   feeRecipientFor,
@@ -114,6 +118,89 @@ const threw = async (fn, re) => {
     await threw(() => verifyPayment('!!!notbase64', LISTING_WALLET, LISTING_PRICE), /malformed/));
   check('neg: buyer-tx bad hash format rejected (no RPC touched)',
     await threw(() => verifyBuyerTx({ merchantWallet: LISTING_WALLET, feeTo: FEE, feeBps: FEE_BPS, txHash: '0x1234', amountCents: LISTING_PRICE }), /invalid txHash/));
+}
+
+// --- A4. verifyBuyerTx with 1¢-minimum legs (local fake RPC stub) ---
+{
+  const padTopic = (a) => '0x' + a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+  const hex32 = () => '0x' + randomBytes(32).toString('hex');
+  const transferLog = (txHash, from, to, amount) => ({
+    address: USDC_BASE_MAINNET,
+    topics: [ERC20_TRANSFER_TOPIC, padTopic(from), padTopic(to)],
+    data: '0x' + BigInt(amount).toString(16).padStart(64, '0'),
+    blockHash: '0x' + 'ab'.repeat(32), blockNumber: '0x10',
+    transactionHash: txHash, transactionIndex: '0x0', logIndex: '0x0', removed: false,
+  });
+  const makeReceipt = (txHash, from, logs) => ({
+    transactionHash: txHash, transactionIndex: '0x0',
+    blockHash: '0x' + 'ab'.repeat(32), blockNumber: '0x10',
+    from, to: USDC_BASE_MAINNET,
+    cumulativeGasUsed: '0x5208', gasUsed: '0x5208', gasPrice: '0x3b9aca00',
+    contractAddress: null, logs, logsBloom: '0x' + '00'.repeat(256),
+    status: '0x1', effectiveGasPrice: '0x3b9aca00', type: '0x2',
+  });
+  const receipts = new Map();
+  const stub = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      let out = { jsonrpc: '2.0', id: 1, result: null };
+      try {
+        const j = JSON.parse(body || '{}');
+        if (j.method === 'eth_getTransactionReceipt') {
+          out.result = receipts.get(String(j.params?.[0] ?? '').toLowerCase()) ?? null;
+        }
+        out.id = j.id ?? 1;
+      } catch { /* keep null result */ }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(out));
+    });
+  });
+  await new Promise((r) => stub.listen(0, '127.0.0.1', r));
+  const rpcUrl = `http://127.0.0.1:${stub.address().port}`;
+  try {
+    const payer = privateKeyToAccount(generatePrivateKey()).address;
+    // $0.10 stamped: min legs net 90000 / fee 10000 accepted with minFeeUnits.
+    const hMin = hex32();
+    receipts.set(hMin, makeReceipt(hMin, payer, [
+      transferLog(hMin, payer, LISTING_WALLET, 90000n),
+      transferLog(hMin, payer, FEE, 10000n),
+    ]));
+    const vMin = await verifyBuyerTx({
+      rpcUrl, merchantWallet: LISTING_WALLET, feeTo: FEE, feeBps: 200,
+      minFeeUnits: PROTOCOL_MIN_FEE_UNITS, txHash: hMin, amountCents: '10',
+    });
+    check('minfee-tx: $0.10 min legs accepted', vMin.payer.toLowerCase() === payer.toLowerCase());
+    // Pure-2% legs at $0.10 rejected when the minimum applies…
+    const hPure = hex32();
+    receipts.set(hPure, makeReceipt(hPure, payer, [
+      transferLog(hPure, payer, LISTING_WALLET, 98000n),
+      transferLog(hPure, payer, FEE, 2000n),
+    ]));
+    check('minfee-tx: $0.10 pure-2% legs rejected under min',
+      await threw(() => verifyBuyerTx({
+        rpcUrl, merchantWallet: LISTING_WALLET, feeTo: FEE, feeBps: 200,
+        minFeeUnits: PROTOCOL_MIN_FEE_UNITS, txHash: hPure, amountCents: '10',
+      }), /fee-split legs not found/));
+    // …and the same pure legs accepted with min=0 (founding/gateway shape).
+    const vPure = await verifyBuyerTx({
+      rpcUrl, merchantWallet: LISTING_WALLET, feeTo: FEE, feeBps: 200,
+      txHash: hPure, amountCents: '10',
+    });
+    check('minfee-tx: $0.10 pure legs accepted with min=0 (default)', vPure.payer.toLowerCase() === payer.toLowerCase());
+    // Gateway regression: $0.05 @200bps min=0 → fee 1000 / net 49000.
+    const hGw = hex32();
+    receipts.set(hGw, makeReceipt(hGw, payer, [
+      transferLog(hGw, payer, LISTING_WALLET, 49000n),
+      transferLog(hGw, payer, FEE, 1000n),
+    ]));
+    const vGw = await verifyBuyerTx({
+      rpcUrl, merchantWallet: LISTING_WALLET, feeTo: FEE, txHash: hGw, amountCents: '5',
+    });
+    check('minfee-tx: gateway $0.05 default-min legs accepted', vGw.payer.toLowerCase() === payer.toLowerCase());
+  } finally {
+    stub.close();
+  }
 }
 
 // ================= B. LIVE gateway tests (only when GW_URL answers) =================

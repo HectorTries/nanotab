@@ -220,7 +220,7 @@ export const CONTACT_EMAIL = 'support@nanotab.dev';
 
 export const TRUST_LINKS = `<a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/refunds">Refunds &amp; disputes</a> · <a href="/contact">Contact</a> · <a href="/about">About</a>`;
 
-const FOOTER = `<footer>NanoTab Pay · <a href="/developers">For developers</a> · <a href="/marketplace">marketplace</a> (<a href="/v1/marketplace.json">json</a>) · <a href="/stats">stats</a> · <a href="https://nanotab.dev">nanotab.dev</a> · USDC on Base via x402 · Self-host fee 0.1% · Hosted fee 2%<br>${TRUST_LINKS}</footer>`;
+const FOOTER = `<footer>NanoTab Pay · <a href="/developers">For developers</a> · <a href="/marketplace">marketplace</a> (<a href="/v1/marketplace.json">json</a>) · <a href="/stats">stats</a> · <a href="https://nanotab.dev">nanotab.dev</a> · USDC on Base via x402 · Self-host fee 0.1% · Hosted fee 2% (1¢ min on new links)<br>${TRUST_LINKS}</footer>`;
 
 function topbarPlain(ctaHref: string, ctaLabel: string): string {
   return `<header class="topbar"><div class="topbar-in">
@@ -229,7 +229,7 @@ function topbarPlain(ctaHref: string, ctaLabel: string): string {
 </div></header>`;
 }
 
-const FOOTER_PLAIN = `<footer>NanoTab Pay · <a href="/#how">How it works</a> · <a href="/#faq">Questions</a> · <a href="/marketplace">Browse links</a> · <a href="/developers">For developers</a> · <a href="https://nanotab.dev">nanotab.dev</a><br>Create a paywall link for agents in seconds. You set the price, keep 98% of every payment (NanoTab keeps 2%).<br>${TRUST_LINKS}</footer>`;
+const FOOTER_PLAIN = `<footer>NanoTab Pay · <a href="/#how">How it works</a> · <a href="/#faq">Questions</a> · <a href="/marketplace">Browse links</a> · <a href="/developers">For developers</a> · <a href="https://nanotab.dev">nanotab.dev</a><br>Create a paywall link for agents in seconds. You set the price — founding links keep 98% forever; new links pay a 1¢ minimum fee (2% on $0.50 or more).<br>${TRUST_LINKS}</footer>`;
 
 export function walletJs(): string {
   return `/* Instant wallet: standard EVM keypair generated IN THE BROWSER. Mirrors
@@ -541,7 +541,7 @@ export function landingHtml(): string {
 <div class="badge">Free to start &nbsp;·&nbsp; Takes about a minute</div>
 <h1>Create a paywall link for agents <span class="accent">in seconds.</span></h1>
 <p class="sub"><b>AI agents pay to read your link; humans can too.</b> Same link, same price. <b>You get paid every time.</b></p>
-<p class="sub" style="font-size:16px">You set the price. Readers pay in USDC on Base — you keep 98% of every payment, NanoTab keeps 2%.</p>
+<p class="sub" style="font-size:16px">You set the price. Readers pay in USDC on Base — founding links keep 98% forever. New links carry a 1¢ minimum fee: 2% on $0.50 or more, still just 1¢ at $0.10, so you keep at least 90¢ of every $1.</p>
 <p class="who-line">For <b>writers</b> with articles and guides, <b>experts</b> with reports and research, and <b>anyone</b> with a useful list or know-how worth reading.</p>
 <div class="hero-ctas"><a class="btn" href="#create">Create your paywall link</a><a class="btn secondary" href="#how">See how it works</a></div>
 <p class="hero-note"><a href="/r/DemoSample">Try it: pay $0.05 to read a sample</a> · <a href="/demo">What is this demo?</a></p>
@@ -557,7 +557,7 @@ export function landingHtml(): string {
 <span class="mock-btn">Pay $0.25 &amp; read →</span>
 <div class="mock-line">An AI agent pays this automatically. A person can pay too, with a wallet. <b>No NanoTab account either way.</b></div>
 <hr class="flow-sep">
-<div class="mock-line"><b>What you see:</b> $0.245 lands in your wallet (98% of $0.25), every time. Each paid read is counted, so you always know what you have earned.</div>
+<div class="mock-line"><b>What you see:</b> $0.49 lands in your wallet (98% of $0.50), every time. Each paid read is counted, so you always know what you have earned.</div>
 </div>
 <div class="preview-foot">One link for agents and people: they pay, then read — <b>every time</b>.</div>
 </div>
@@ -600,20 +600,20 @@ export function landingHtml(): string {
 <div class="wiz-panel hidden" id="panel-3">
 <label for="p-price">3 · Price each time someone reads</label>
 <div class="chips" role="group" aria-label="Suggested prices">
-<button type="button" class="chip" data-price="0.05" onclick="pickPrice('0.05')">$0.05</button>
+<button type="button" class="chip" data-price="0.10" onclick="pickPrice('0.10')">$0.10</button>
 <button type="button" class="chip on" data-price="0.25" onclick="pickPrice('0.25')">$0.25</button>
 <button type="button" class="chip" data-price="1.00" onclick="pickPrice('1.00')">$1.00</button>
 </div>
-<div class="price-row"><input id="p-price" type="number" min="0.01" max="100" step="0.01" value="0.25"></div>
+<div class="price-row"><input id="p-price" type="number" min="0.10" max="100" step="0.01" value="0.25"></div>
 <div class="earn-preview" id="earn-preview"></div>
-<div class="hint">Tap a price above, or type your own. Prices are in US dollars — readers pay that amount in USDC on Base. You can charge as little as $0.01.</div>
+<div class="hint">Tap a price above, or type your own. Prices are in US dollars — readers pay that amount in USDC on Base. New links are priced $0.10 or more.</div>
 <div class="wiz-nav"><button type="button" class="btn-back" onclick="goStep(2)">← Back</button><button type="button" class="btn" onclick="goStep(4)" style="font-size:16.5px;padding:13px 28px">Continue →</button></div>
 </div>
 <div class="wiz-panel hidden" id="panel-4">
 <h3 style="margin:4px 0 2px;font-size:17px">4 · Where should we send your money?</h3>
 <label for="p-payto">Your USDC wallet address on Base</label>
 <div class="payto-row"><input id="p-payto" placeholder="0x… (42 characters)" autocomplete="off" spellcheck="false"><button type="button" class="btn-gen" id="btn-generate-wallet" onclick="generateInstantWallet()">⚡ Generate instant wallet</button></div>
-<div class="hint">Every payment is sent here in <b>USDC on the Base network</b>, split on-chain: 98% to this wallet, 2% to NanoTab. There is no NanoTab balance — the money goes straight to your wallet. Posting needs no account: this address is all we need to pay you.</div>
+<div class="hint">Every payment is sent here in <b>USDC on the Base network</b>, split on-chain: your share to this wallet, NanoTab's 2% fee to NanoTab (1¢ minimum on new links — you keep at least 90¢ of every $1). There is no NanoTab balance — the money goes straight to your wallet. Posting needs no account: this address is all we need to pay you.</div>
 <div class="hint">No wallet yet? Tap <b>Generate instant wallet</b> — it creates a wallet in your browser in one click. The wallet is yours and self-custodied: NanoTab never sees the private key. Funds go to the address above in USDC on Base. <b>If you lose the private key, the funds at that address are lost</b> — we cannot recover it. Already have a wallet? Paste its address instead. See our <a href="/wallet-guide">plain-English wallet guide</a> (two minutes, free). NanoTab will never ask you to send a private key anywhere.</div>
 <div id="wallet-panel" class="pk-panel hidden">
 <div class="pk-warn"><b>Your new wallet — save this private key now.</b> This key controls your payouts. Anyone who has it can take the money. Store it in a password manager. We cannot recover it.</div>
@@ -645,7 +645,7 @@ export function landingHtml(): string {
 <div class="steps">
 <div class="step"><span class="n">Step 1</span><h3>Add your document</h3><p>Upload your file or paste your words, and give it a title. It takes about a minute.</p></div>
 <div class="step"><span class="n">Step 2</span><h3>Share your new link</h3><p>You get one short link to share anywhere — your site, your newsletter, your social posts.</p></div>
-<div class="step"><span class="n">Step 3</span><h3>Get paid every time</h3><p>Each time a reader pays — an AI agent automatically, or a person with a wallet — 98% lands in your USDC wallet on Base. Keep your link — bookmark it, because there is no account dashboard to look it up in.</p></div>
+<div class="step"><span class="n">Step 3</span><h3>Get paid every time</h3><p>Each time a reader pays — an AI agent automatically, or a person with a wallet — your share lands in your USDC wallet on Base (98% on founding links; new links keep at least 90¢ of every $1 after the 1¢-minimum fee). Keep your link — bookmark it, because there is no account dashboard to look it up in.</p></div>
 </div>
 </section>
 <section class="block" id="paywall-how" style="scroll-margin-top:80px" aria-label="How the paywall actually works">
@@ -659,12 +659,12 @@ export function landingHtml(): string {
 </section>
 <section class="block" aria-label="What you earn">
 <h2>What you earn</h2>
-<p class="secsub">You set the price. Readers pay in USDC on Base, and 98% goes straight to your wallet.</p>
+<p class="secsub">You set the price. Readers pay in USDC on Base, and your share goes straight to your wallet — 98% on founding links, at least 90¢ of every $1 on new links.</p>
 <div class="earn-grid">
-<div class="earn-box"><div style="color:var(--mut);font-size:13.5px">Your share of every payment</div><div class="price-big">You keep 98¢ of every $1</div><p>That is 98% of every payment. NanoTab keeps 2% to run the service and look after your links. Amounts settle in USDC on Base, straight to your wallet. Readers always pay exactly the price you set.</p>
-<div class="earn-rows"><div class="earn-row"><span>You charge $0.05</span><b>You receive $0.049</b></div><div class="earn-row"><span>You charge $0.25</span><b>You receive $0.245</b></div><div class="earn-row"><span>You charge $1.00</span><b>You receive $0.98</b></div></div></div>
+<div class="earn-box"><div style="color:var(--mut);font-size:13.5px">Your share of every payment</div><div class="price-big">You keep 98¢ of every $1</div><p>On a $1 read you keep 98¢. Founding listings keep pure 2% — forever. New listings carry a 1¢ minimum platform fee per paid read: 2% on $0.50 or more, still just 1¢ at $0.10 — you keep at least 90¢ of every $1 (exactly 9¢ on a 10¢ read). NanoTab keeps the fee to run the service and look after your links. Amounts settle in USDC on Base, straight to your wallet. Readers always pay exactly the price you set.</p>
+<div class="earn-rows"><div class="earn-row"><span>You charge $0.10 (new link)</span><b>You receive $0.09</b></div><div class="earn-row"><span>You charge $0.50</span><b>You receive $0.49</b></div><div class="earn-row"><span>You charge $1.00</span><b>You receive $0.98</b></div></div></div>
 <div class="earn-box"><div style="color:var(--mut);font-size:13.5px">Simple, always</div><div class="price-big">No monthly fee</div><p>Share as many links as you like. Every paid read is paid straight to your wallet — keep your links bookmarked, there is no account dashboard.</p>
-<div class="earn-rows"><div class="earn-row"><span>To start</span><b>$0</b></div><div class="earn-row"><span>Each month</span><b>$0</b></div><div class="earn-row"><span>NanoTab fee</span><b>2% of each payment</b></div></div></div>
+<div class="earn-rows"><div class="earn-row"><span>To start</span><b>$0</b></div><div class="earn-row"><span>Each month</span><b>$0</b></div><div class="earn-row"><span>NanoTab fee</span><b>2% · 1¢ minimum on new links</b></div></div></div>
 </div>
 </section>
 <section class="block" id="faq" style="scroll-margin-top:80px" aria-label="Common questions">
@@ -672,8 +672,8 @@ export function landingHtml(): string {
 <p class="secsub">Short answers, in plain English.</p>
 <details class="faq-item"><summary>Do my readers need an account?</summary><p>No NanoTab account. AI agents pay automatically. A person paying needs a USDC wallet on Base — there is no card checkout. Either way, they pay and read straight away.</p></details>
 <details class="faq-item"><summary>Do I need an account to publish?</summary><p>No. There are no accounts at all — no email, no sign-in, no password. Paste your words, set a price, give a payout wallet address (or generate one in one click), and publish: the link is live straight away. Keep your link — bookmark it after you publish, because there is no account to recover it from.</p></details>
-<details class="faq-item"><summary>How do I get paid?</summary><p>Straight to your USDC wallet on Base — there is no NanoTab balance to withdraw from. Every payment is split on-chain: 98% to your wallet, 2% to NanoTab. Bring your own wallet address, or tap Generate instant wallet on the create page: it creates a wallet in your browser and the funds go to that address in USDC on Base. See our <a href="/wallet-guide">plain-English wallet guide</a>.</p></details>
-<details class="faq-item"><summary>What does NanoTab cost?</summary><p>2% of each payment on hosted links — you keep 98%. No monthly fee. The developer self-host path is 0.1%; see <a href="/developers">For developers</a>.</p></details>
+<details class="faq-item"><summary>How do I get paid?</summary><p>Straight to your USDC wallet on Base — there is no NanoTab balance to withdraw from. Every payment is split on-chain: your share to your wallet and NanoTab's fee (2%, with a 1¢ minimum on new links) to NanoTab. Bring your own wallet address, or tap Generate instant wallet on the create page: it creates a wallet in your browser and the funds go to that address in USDC on Base. See our <a href="/wallet-guide">plain-English wallet guide</a>.</p></details>
+<details class="faq-item"><summary>What does NanoTab cost?</summary><p>2% of each payment on hosted links. Founding listings keep pure 2% — forever. New listings carry a 1¢ minimum platform fee per paid read: 2% on $0.50 or more, still just 1¢ at $0.10 — you keep at least 90¢ of every $1 (exactly 9¢ on a 10¢ read). New listings are priced $0.10 or more. Nothing about existing links changes. No monthly fee. The developer self-host path is 0.1%; see <a href="/developers">For developers</a>.</p></details>
 <details class="faq-item"><summary>What can I paywall?</summary><p>Almost any link that is yours to share: an article, guide, report, list, or file. If you wrote it, made it, or have permission to share it, you can charge for it.</p></details>
 <details class="faq-item"><summary>Can readers just open my original page instead?</summary><p>If the same words are also free at a public link, yes — that link stays open, and we say so plainly. The paywall protects the copy stored behind your NanoTab link. Paste the words into NanoTab, or share only a link you control. Full detail: <a href="#paywall-how">How the paywall actually works</a>.</p></details>
 <details class="faq-item"><summary>Can people copy or resell what they bought?</summary><p>Paying unlocks a personal read. Like anything readable online it could technically be copied, so we do not pretend otherwise — our <a href="/terms">Terms</a> say no redistribution or resale, and the paywall still controls who gets access in the first place.</p></details>
@@ -703,7 +703,7 @@ function restoreDraft(){try{var d=JSON.parse(localStorage.getItem(DKEY)||'null')
 function clearDraft(){try{localStorage.removeItem(DKEY)}catch(e){}}
 function markChips(){var v=parseFloat($('p-price').value);var s=isNaN(v)?'':v.toFixed(2);var chips=document.querySelectorAll('.chip');for(var i=0;i<chips.length;i++){chips[i].classList.toggle('on',Number(chips[i].dataset.price).toFixed(2)===s)}}
 function fmtPrice(v){return '$'+v.toFixed(2)}
-function updateEarn(){var el=$('earn-preview');if(!el)return;var v=parseFloat($('p-price').value);if(!(v>0)){el.textContent='Type a price above — readers pay that amount each time.';return}el.innerHTML='Readers pay <b>'+fmtPrice(v)+'</b> in USDC on Base each time. You receive <b>'+fmtPrice(v*0.98)+'</b> (98%) straight to your wallet — NanoTab keeps 2% ('+fmtPrice(v*0.02)+').'}
+function updateEarn(){var el=$('earn-preview');if(!el)return;var v=parseFloat($('p-price').value);if(!(v>0)){el.textContent='Type a price above — readers pay that amount each time.';return}var c=Math.round(v*100);var feeU=Math.max(c*200,10000);var net=(c*10000-feeU)/1000000;el.innerHTML='Readers pay <b>'+fmtPrice(v)+'</b> in USDC on Base each time. You receive <b>'+fmtPrice(net)+'</b> straight to your wallet — NanoTab keeps 2% (1¢ minimum on new links: '+fmtPrice(feeU/1000000)+').'}
 function pickPrice(v){$('p-price').value=v;markChips();updateEarn();saveDraft()}
 function showStep(n){
  stepNow=n;
@@ -720,14 +720,14 @@ function checkWords(){
  if(!$('p-body').value.trim())return 'Add your document first: upload a file in step 1, or paste your words.';
  var e=checkLink();if(e)return e;
  var price=parseFloat($('p-price').value);
- if(!(price>0)||price>100)return 'Set a price between $0.01 and $100.';
+ if(!(price>=0.10)||price>100)return 'New links are priced $0.10 to $100.';
  return null;
 }
 function goStep(n){
  if(n>stepNow){
    if(n>=2&&!$('p-body').value.trim()){$('pub-out').innerHTML='<div class="out">Add your document first: upload a file, or paste your words.</div>';showStep(1);return}
    if(n>=3){var e1=checkLink();if(e1){$('pub-out').innerHTML='<div class="out">'+e1+'</div>';showStep(2);return}}
-   if(n>=4){var pr=parseFloat($('p-price').value);if(!(pr>0)||pr>100){$('pub-out').innerHTML='<div class="out">Set a price between $0.01 and $100 first.</div>';showStep(3);return}}
+   if(n>=4){var pr=parseFloat($('p-price').value);if(!(pr>=0.10)||pr>100){$('pub-out').innerHTML='<div class="out">New links are priced $0.10 to $100 — set a price first.</div>';showStep(3);return}}
  }
  $('pub-out').innerHTML='';
  showStep(n);saveDraft();
@@ -762,7 +762,7 @@ async function publish(){
  if(!r.ok){$('pub-out').innerHTML='<div class="out">Something went wrong just now. Please try again in a moment.</div>';return}
  clearDraft();
  var curl='curl -i '+r.j.url;
- $('pub-out').innerHTML='<div class="out"><b>Your paywall is live.</b><br>Human page (free preview): <a href="'+r.j.page_url+'">'+r.j.page_url+'</a><br>Agent paywall link (HTTP 402): <a href="'+r.j.url+'">'+r.j.url+'</a><br><button class="ghost" data-u="'+r.j.page_url+'" onclick="copyL(this.dataset.u)">Copy page link</button> <button class="ghost" data-u="'+r.j.url+'" onclick="copyL(this.dataset.u)">Copy paywall link</button> <button class="ghost" data-u="'+curl+'" onclick="copyL(this.dataset.u)">Copy test curl</button><div class="agent-curl">'+curl+'</div><span style="color:var(--mut)">Try it now: an unpaid request returns <b style="color:var(--txt)">402</b> with the price ($'+price.toFixed(2)+' USDC on Base, pay to '+payto+'). Pay, then the same link with an X-Payment proof returns <b style="color:var(--txt)">200</b> with your content. Payouts go to '+payto+' in USDC on Base — you keep 98%, NanoTab keeps 2%. Share the links anywhere. Keep your link — bookmark it, there is no account to find it in later.</span><div class="freeprev"><span class="preview-label">Free preview</span><div class="out" style="margin-top:0">'+mdEsc(r.j.abstract||'(no preview)')+'</div></div></div>';
+ $('pub-out').innerHTML='<div class="out"><b>Your paywall is live.</b><br>Human page (free preview): <a href="'+r.j.page_url+'">'+r.j.page_url+'</a><br>Agent paywall link (HTTP 402): <a href="'+r.j.url+'">'+r.j.url+'</a><br><button class="ghost" data-u="'+r.j.page_url+'" onclick="copyL(this.dataset.u)">Copy page link</button> <button class="ghost" data-u="'+r.j.url+'" onclick="copyL(this.dataset.u)">Copy paywall link</button> <button class="ghost" data-u="'+curl+'" onclick="copyL(this.dataset.u)">Copy test curl</button><div class="agent-curl">'+curl+'</div><span style="color:var(--mut)">Try it now: an unpaid request returns <b style="color:var(--txt)">402</b> with the price ($'+price.toFixed(2)+' USDC on Base, pay to '+payto+'). Pay, then the same link with an X-Payment proof returns <b style="color:var(--txt)">200</b> with your content. Payouts go to '+payto+' in USDC on Base — this new link pays the 1¢-minimum fee (2% on $0.50 or more), so you keep at least 90¢ of every $1. Share the links anywhere. Keep your link — bookmark it, there is no account to find it in later.</span><div class="freeprev"><span class="preview-label">Free preview</span><div class="out" style="margin-top:0">'+mdEsc(r.j.abstract||'(no preview)')+'</div></div></div>';
 }
 
 (async function(){try{var r=await fetch('/stats');var j=await r.json();var el=$('hero-stats');if(el&&j&&Number(j.total_paid_calls)>0){el.innerHTML=Number(j.total_paid_calls)+' paid reads so far across hosted links — we are new, so early sellers stand out. <a href="/stats">See live stats</a>'}}catch(e){}})();
@@ -779,7 +779,7 @@ export function developersHtml(): string {
 <section class="block" style="padding-top:48px">
 <p class="eyebrow">Secondary path · For developers</p>
 <h2 style="font-size:clamp(30px,4.4vw,44px)">Build with the SDK.<br>Everyone else: <a href="/">Paywall Any Link</a>.</h2>
-<p class="secsub">Hosted links on nanotab.dev keep 98% and need zero code. This page is the developer path: self-host the same x402 paywall on your own server and keep 99.9% (0.1% fee), or give your agent a wallet that pays per call.</p>
+<p class="secsub">Hosted links on nanotab.dev need zero code (founding links keep 98%; new links pay a 1¢ minimum fee). This page is the developer path: self-host the same x402 paywall on your own server and keep 99.9% (0.1% fee), or give your agent a wallet that pays per call.</p>
 </section>
 <section class="block" aria-label="Self-host">
 <h2>Self-host: paywall your server</h2>
@@ -925,12 +925,12 @@ ${FOOTER_PLAIN}
 export function termsHtml(): string {
   return infoPage(
     'Terms — NanoTab Pay',
-    'NanoTab Pay terms in plain English: 2% hosted fee, USDC on Base settlement to your wallet, personal-read licence, no resale.',
+    'NanoTab Pay terms in plain English: 2% hosted fee (1¢ minimum on new links), USDC on Base settlement to your wallet, personal-read licence, no resale.',
     `<p class="eyebrow">Plain English · NanoTab Pay</p>
 <h2 style="font-size:clamp(28px,4vw,38px)">Terms of use</h2>
 <p class="secsub">Last updated: November 2026. Questions or disputes: <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>.</p>
-<div class="card"><h2 style="font-size:18px">What NanoTab Pay is</h2><p class="card-sub" style="margin-bottom:0">NanoTab Pay lets you put words, files and links behind a pay-per-read link. AI agents pay to read your link; humans can too — same link, same price. Payments are made in USDC on the Base network. We do not hold your money: each payment is split on-chain, 98% to the wallet address you give us and 2% to NanoTab. There are no accounts: publishing and paying need no email, no sign-in and no password. Keep your link — bookmark it after you publish, because there is no account to recover it from.</p></div>
-<div class="card"><h2 style="font-size:18px">Fees and settlement</h2><p class="card-sub" style="margin-bottom:0">Hosted links: NanoTab keeps 2% of every payment; you keep 98%. There is no monthly fee. Prices are set by you in US dollars and paid in USDC. Settled payments go straight to your wallet — there is no NanoTab balance and nothing to withdraw. The developer self-host path carries a 0.1% fee instead; see <a href="/developers">For developers</a>.</p></div>
+<div class="card"><h2 style="font-size:18px">What NanoTab Pay is</h2><p class="card-sub" style="margin-bottom:0">NanoTab Pay lets you put words, files and links behind a pay-per-read link. AI agents pay to read your link; humans can too — same link, same price. Payments are made in USDC on the Base network. We do not hold your money: each payment is split on-chain, your share to the wallet address you give us and NanoTab's fee (2%, with a 1¢ minimum on new links; founding listings keep pure 2%) to NanoTab. There are no accounts: publishing and paying need no email, no sign-in and no password. Keep your link — bookmark it after you publish, because there is no account to recover it from.</p></div>
+<div class="card"><h2 style="font-size:18px">Fees and settlement</h2><p class="card-sub" style="margin-bottom:0">Hosted fee: 2% of each payment, minimum $0.01 per paid read on listings created on/after 2026-12-31; earlier listings 2% with no minimum. Payments settled through the Coinbase facilitator carry no platform fee — the seller receives 100%. There is no monthly fee. Prices are set by you in US dollars and paid in USDC. Settled payments go straight to your wallet — there is no NanoTab balance and nothing to withdraw. The developer self-host path carries a 0.1% fee instead; see <a href="/developers">For developers</a>.</p></div>
 <div class="card"><h2 style="font-size:18px">You keep your copyright</h2><p class="card-sub" style="margin-bottom:0">Your content stays yours. You keep all copyright and ownership of everything you upload. You give NanoTab a non-exclusive, worldwide licence to store your content, convert it to markdown, and serve it to buyers through your paywall link. That is the only licence you grant us, and it ends when the listing is removed. Nothing transfers to NanoTab.</p></div>
 <div class="card"><h2 style="font-size:18px">Your content, your responsibility</h2><p class="card-sub" style="margin-bottom:0">By publishing, you confirm that you created the content, or that you have the rights and permission to sell access to it. You are responsible for it being lawful and as described, and you agree to indemnify NanoTab against claims arising from content you publish without the necessary rights. Every link is reviewed automatically before it goes live. We may remove links that break the law or these terms.</p></div>
 <div class="card"><h2 style="font-size:18px">What paying buys</h2><p class="card-sub" style="margin-bottom:0">One payment buys one personal read of that link's content, for the person or agent that paid. It does not buy ownership, and it gives no right to copy, resell, redistribute, republish or share the paid text. Paid content may not be used to train machine-learning models unless the seller has explicitly opted in. Sellers: the paywall controls access to the copy NanoTab serves; it cannot stop someone re-typing what they have read, and we do not claim otherwise.</p></div>
@@ -946,7 +946,7 @@ export function privacyHtml(): string {
     `<p class="eyebrow">Plain English · NanoTab Pay</p>
 <h2 style="font-size:clamp(28px,4vw,38px)">Privacy, in short</h2>
 <p class="secsub">Last updated: November 2026. Data questions: <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>.</p>
-<div class="card"><h2 style="font-size:18px">What we collect, and why</h2><p class="card-sub" style="margin-bottom:0"><b style="color:var(--txt)">There are no accounts, and we collect no email addresses.</b> Publishing and paying need no sign-in and no password. <b style="color:var(--txt)">Listing content, title, price and payout wallet address</b> — so we can serve your paywall and send you 98% of each payment. The wallet address is public; a generated wallet&apos;s private key is created in your browser and never sent to us. <b style="color:var(--txt)">Payment metadata and paid-read counts</b> — amounts, wallet addresses and transaction references needed to verify payment and keep our public stats honest. That is the extent of it: no personal data beyond payment metadata.</p></div>
+<div class="card"><h2 style="font-size:18px">What we collect, and why</h2><p class="card-sub" style="margin-bottom:0"><b style="color:var(--txt)">There are no accounts, and we collect no email addresses.</b> Publishing and paying need no sign-in and no password. <b style="color:var(--txt)">Listing content, title, price and payout wallet address</b> — so we can serve your paywall and send you your share of each payment (98% on founding links; new links carry the 1¢-minimum fee). The wallet address is public; a generated wallet&apos;s private key is created in your browser and never sent to us. <b style="color:var(--txt)">Payment metadata and paid-read counts</b> — amounts, wallet addresses and transaction references needed to verify payment and keep our public stats honest. That is the extent of it: no personal data beyond payment metadata.</p></div>
 <div class="card"><h2 style="font-size:18px">Uploaded documents become markdown only</h2><p class="card-sub" style="margin-bottom:0">When you upload a file, our server converts it to markdown and keeps only that markdown text (alongside your title, price and payout address). The original file is discarded immediately after successful extraction — it is never stored and never served at a public URL. If extraction fails, nothing from the file is kept. Your document text is never used for training and never sent to third parties, except the short excerpt shared with TypeSafe Jev for agent submissions (noted below).</p></div>
 <div class="card"><h2 style="font-size:18px">Cookies and local storage</h2><p class="card-sub" style="margin-bottom:0">We set no account or session cookies — there is nothing to sign in to. Your unpublished draft is stored in your own browser (local storage) until you share it. If you generate a wallet and tap Save on this device, its private key is stored only in your browser&apos;s local storage — never on our servers. We do not use advertising or tracking cookies.</p></div>
 <div class="card"><h2 style="font-size:18px">Who else is involved</h2><p class="card-sub" style="margin-bottom:0">The site runs on Cloudflare. Payments settle on the public Base blockchain — wallet addresses and amounts there are public by design. Agent submissions may be auto-reviewed by TypeSafe Jev (title and a short content excerpt). We never sell data.</p></div>
@@ -962,7 +962,7 @@ export function refundsHtml(): string {
     `<p class="eyebrow">Plain English · NanoTab Pay</p>
 <h2 style="font-size:clamp(28px,4vw,38px)">Refunds &amp; disputes</h2>
 <p class="secsub">Last updated: November 2026. For any payment problem, email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> first — we will always try to put it right.</p>
-<div class="card"><h2 style="font-size:18px">How payments settle (and what that means)</h2><p class="card-sub" style="margin-bottom:0">Payments are USDC transfers on the Base blockchain. Once confirmed on-chain they cannot be pulled back by NanoTab — no one can reverse them unilaterally, and we will not pretend otherwise. Our 2% fee is taken as part of that same transfer; you receive 98% directly in your wallet.</p></div>
+<div class="card"><h2 style="font-size:18px">How payments settle (and what that means)</h2><p class="card-sub" style="margin-bottom:0">Payments are USDC transfers on the Base blockchain. Once confirmed on-chain they cannot be pulled back by NanoTab — no one can reverse them unilaterally, and we will not pretend otherwise. Our fee (2%, with a 1¢ minimum on listings created on/after 2026-12-31) is taken as part of that same transfer; you receive your share directly in your wallet. Payments settled through the Coinbase facilitator carry no platform fee — the seller receives 100%.</p></div>
 <div class="card"><h2 style="font-size:18px">When we will arrange a refund</h2><p class="card-sub" style="margin-bottom:0">If you paid and the content was not delivered, was not as described, or you were charged twice for the same read, email us with the link, the amount and (if you have it) the transaction hash. Where the payment reached the seller, we will contact the seller and arrange a return transfer; where NanoTab is at fault, we will cover it. Duplicate or clearly mistaken payments fall in the same route.</p></div>
 <div class="card"><h2 style="font-size:18px">Sellers</h2><p class="card-sub" style="margin-bottom:0">Describe your content honestly in its title. If a buyer disputes a read, we may ask you to refund or to fix the listing, and repeated misleading listings may be removed. Keep your link — bookmark it after you publish; there is no account dashboard. To request a takedown, email us with the link.</p></div>
 <div class="card"><h2 style="font-size:18px">Timescales</h2><p class="card-sub" style="margin-bottom:0">Email <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a> and we aim to reply within two working days. Refund transfers, once agreed, are sent on Base and are usually visible within minutes.</p></div>
@@ -986,11 +986,11 @@ export function contactHtml(): string {
 export function aboutHtml(): string {
   return infoPage(
     'About — NanoTab Pay',
-    'About NanoTab: AI agents pay to read your link, humans can too. 98% to your USDC wallet on Base, 2% to NanoTab. Open source, new and live.',
+    'About NanoTab: AI agents pay to read your link, humans can too. Your share to your USDC wallet on Base (2% NanoTab fee, 1¢ minimum on new links). Open source, new and live.',
     `<p class="eyebrow">Plain English · NanoTab Pay</p>
 <h2 style="font-size:clamp(28px,4vw,38px)">About NanoTab</h2>
 <p class="secsub">NanoTab Pay in one line: AI agents pay to read your link; humans can too.</p>
-<div class="card"><h2 style="font-size:18px">What we do</h2><p class="card-sub" style="margin-bottom:0">Writers, experts and list-makers paste their words, set a price, and share one link. Agents pay automatically in USDC on Base; a person can pay too, with a wallet. The seller keeps 98% of every payment — NanoTab keeps 2% — settled straight to the seller's wallet. No monthly fee, no accounts needed to publish or to read.</p></div>
+<div class="card"><h2 style="font-size:18px">What we do</h2><p class="card-sub" style="margin-bottom:0">Writers, experts and list-makers paste their words, set a price, and share one link. Agents pay automatically in USDC on Base; a person can pay too, with a wallet. The seller keeps their share of every payment (98% on founding links; new links pay a 1¢ minimum fee) — settled straight to the seller's wallet. No monthly fee, no accounts needed to publish or to read.</p></div>
 <div class="card"><h2 style="font-size:18px">Honest limits</h2><p class="card-sub" style="margin-bottom:0">We are new and small, and we say so. Sellers need a USDC payout address on Base — bring your own wallet, or generate one instantly in the browser on the create page (self-custodied; if you lose its private key, funds at that address are lost). The paywall protects the copy we host; a public original stays public. Paid reads are personal reads — no resale. Detail: <a href="/#paywall-how">How the paywall actually works</a> and our <a href="/terms">Terms</a>.</p></div>
 <div class="card"><h2 style="font-size:18px">Open and checkable</h2><p class="card-sub" style="margin-bottom:0">Code: <a href="https://github.com/HectorTries/nanotab">github.com/HectorTries/nanotab</a>. Live totals: <a href="/stats">/stats</a>. Try the real thing: <a href="/demo">the $0.05 sample paywall</a>. Developer self-host path (0.1% fee): <a href="/developers">For developers</a>. Contact: <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>.</p></div>`
   );
@@ -1002,11 +1002,11 @@ export function walletGuideHtml(): string {
     'Plain-English wallet guide: what a USDC wallet address on Base is, how to get one free, and how to paste it into NanoTab safely.',
     `<p class="eyebrow">Plain English · Two minutes</p>
 <h2 style="font-size:clamp(28px,4vw,38px)">Getting a wallet, in plain English</h2>
-<p class="secsub">You need one wallet address so NanoTab can send you 98% of every payment. Fastest: generate one in one click on the create page. Or bring your own — free, and you only do this once.</p>
+<p class="secsub">You need one wallet address so NanoTab can send you your share of every payment. Fastest: generate one in one click on the create page. Or bring your own — free, and you only do this once.</p>
 <div class="card"><h2 style="font-size:18px">Fastest: generate one in your browser</h2><p class="card-sub" style="margin-bottom:0">On step 4 of the <a href="/#create">create page</a>, tap <b style="color:var(--txt)">Generate instant wallet</b>. Your browser creates a standard wallet and fills in the address. You will see the private key once: that key controls the payouts, anyone who has it can take the money, so store it in a password manager — we cannot recover it. The key is created in your browser and never sent to NanoTab or any server; it is only saved on the device if you tap Save on this device. Funds go to that address in USDC on Base. If the key is lost, the funds are lost. Import the key into a wallet app (for example MetaMask or Coinbase Wallet) whenever you want to move the money.</p></div>
 <div class="card"><h2 style="font-size:18px">What you are actually getting</h2><p class="card-sub" style="margin-bottom:0">A wallet holds your money address. NanoTab pays in <b style="color:var(--txt)">USDC</b> (a digital dollar) on the <b style="color:var(--txt)">Base</b> network. Your <b style="color:var(--txt)">wallet address</b> is a long code starting with <code>0x</code> (42 characters) — that, and only that, is what goes into NanoTab. It is safe to share an address; it can only receive money. The private key is the secret that controls it: never share it with anyone who asks.</p></div>
 <div class="card"><h2 style="font-size:18px">Or bring your own wallet</h2><p class="card-sub" style="margin-bottom:0">1. Install a wallet app — Coinbase Wallet or MetaMask are the common free ones (phone or browser).<br>2. Create a wallet and write down its recovery phrase on paper. Never type that phrase into any website, and never send it to anyone — NanoTab will never ask for it.<br>3. In the app, make sure the network says <b style="color:var(--txt)">Base</b> (both apps can switch networks; the same address works, but NanoTab pays on Base).<br>4. Tap Receive (or your account name) and copy the address starting <code>0x</code>.<br>5. Paste it into step 4 on the <a href="/#create">create page</a>. Done — every sale lands there automatically.</p></div>
-<div class="card"><h2 style="font-size:18px">Good to know</h2><p class="card-sub" style="margin-bottom:0">There is no NanoTab balance and nothing to withdraw — payments go straight to your wallet, 98% to you and 2% to NanoTab. You do not need to buy anything to receive payments. Spending or moving USDC onward is handled inside your wallet app.</p></div>
+<div class="card"><h2 style="font-size:18px">Good to know</h2><p class="card-sub" style="margin-bottom:0">There is no NanoTab balance and nothing to withdraw — payments go straight to your wallet, your share to you and NanoTab's 2% fee (1¢ minimum on new links) to NanoTab. You do not need to buy anything to receive payments. Spending or moving USDC onward is handled inside your wallet app.</p></div>
 <p style="color:var(--mut);font-size:14.5px">Back to: <a href="/#create">Paywall a link</a> · <a href="/#faq">Common questions</a> · <a href="/contact">Contact</a></p>`
   );
 }
@@ -1128,11 +1128,11 @@ export function publishHtml(): string {
 <div class="wiz-panel hidden" id="f-panel-2">
 <label class="fld fld-first" for="f-price">Price per read</label>
 <div class="chips" role="group" aria-label="Suggested prices">
-<button type="button" class="chip" data-price="0.05">$0.05</button>
+<button type="button" class="chip" data-price="0.10">$0.10</button>
 <button type="button" class="chip on" data-price="0.25">$0.25</button>
 <button type="button" class="chip" data-price="1.00">$1.00</button>
 </div>
-<div class="pub-pricebox"><span class="cur">$</span><input id="f-price" type="number" min="0.01" max="100" step="0.01" value="0.25" inputmode="decimal" aria-label="Custom price in US dollars"><span class="unit">USD</span></div>
+<div class="pub-pricebox"><span class="cur">$</span><input id="f-price" type="number" min="0.10" max="100" step="0.01" value="0.25" inputmode="decimal" aria-label="Custom price in US dollars"><span class="unit">USD</span></div>
 <div class="earn-preview" id="f-earn"></div>
 <div class="wiz-nav"><button type="button" class="btn-back pub-back" id="f-back-2">Back</button><button type="button" class="btn pub-primary" id="f-next-2">Continue</button></div>
 </div>
@@ -1175,12 +1175,12 @@ function fCheckDoc(){
 }
 function fGo(n){
  if(n>fStep){var e=fCheckDoc();if(e){$('pub-out').innerHTML='<div class="out">'+e+'</div>';fShow(1);return}
-  if(n>=3){var pr=parseFloat($('f-price').value);if(!(pr>0)||pr>100){$('pub-out').innerHTML='<div class="out">Set a price between $0.01 and $100.</div>';fShow(2);return}}}
+  if(n>=3){var pr=parseFloat($('f-price').value);if(!(pr>=0.10)||pr>100){$('pub-out').innerHTML='<div class="out">New links are priced $0.10 to $100.</div>';fShow(2);return}}}
  $('pub-out').innerHTML='';fShow(n);
  if(window.matchMedia&&matchMedia('(max-width:760px)').matches)$('f').scrollIntoView({block:'start'});
 }
 function fMarkChips(){var v=parseFloat($('f-price').value);var s=isNaN(v)?'':v.toFixed(2);var chips=document.querySelectorAll('#f-panel-2 .chip');for(var i=0;i<chips.length;i++){chips[i].classList.toggle('on',Number(chips[i].dataset.price).toFixed(2)===s)}}
-function fUpdateEarn(){var v=parseFloat($('f-price').value);var el=$('f-earn');if(!(v>0)){el.textContent='Enter a price.';return}el.innerHTML='You keep <b>$'+(v*0.98).toFixed(2)+'</b> (98%) of every $'+v.toFixed(2)+' read.'}
+function fUpdateEarn(){var v=parseFloat($('f-price').value);var el=$('f-earn');if(!(v>0)){el.textContent='Enter a price.';return}var c=Math.round(v*100);var feeU=Math.max(c*200,10000);var net=(c*10000-feeU)/1000000;el.innerHTML='You keep <b>$'+net.toFixed(2)+'</b> of every $'+v.toFixed(2)+' read (2% fee, 1¢ minimum on new links).'}
 function fPickPrice(v){$('f-price').value=v;fMarkChips();fUpdateEarn()}
 $('f-price').addEventListener('input',function(){fMarkChips();fUpdateEarn()});
 document.querySelectorAll('#f-panel-2 .chip').forEach(function(ch){ch.addEventListener('click',function(){fPickPrice(ch.dataset.price)})});
@@ -1229,7 +1229,7 @@ async function fPublish(){
  if(j.status==='pending'){$('pub-out').innerHTML='<div class="out"><div class="pub-done-t">Submitted for review</div><div class="pub-done-l">Your page</div><a href="'+j.page_url+'">'+j.page_url+'</a><p class="pub-done-note">It returns 403 until approved. Approved links appear in the marketplace. Bookmark this page — there is no account to find it later.</p></div>';return}
  var agentCurl='curl -i -H "Accept: application/json" '+j.url;
  fCopies=[j.page_url,j.url,agentCurl];
- $('pub-out').innerHTML='<div class="out"><div class="pub-done-t">✓ Your link is live</div><div class="pub-done-l">Preview page</div><a href="'+j.page_url+'">'+j.page_url+'</a><div class="pub-done-l">Paywall link for agents</div><a href="'+j.url+'">'+j.url+'</a><div class="pub-done-btns"><button type="button" class="ghost" data-copy="0">Copy page link</button><button type="button" class="ghost" data-copy="1">Copy paywall link</button><button type="button" class="ghost" data-copy="2">Copy test curl</button></div><span id="f-copy-status" class="hint" style="display:block"></span><div class="agent-curl">'+mdEsc(agentCurl)+'</div><p class="pub-done-note">Bookmark these links — there is no account to find them later. Unpaid requests get a 402 at $'+price.toFixed(2)+'; you keep 98% ($'+(price*0.98).toFixed(2)+') per read, paid to '+payto+' in USDC on Base.</p><div class="freeprev"><span class="pub-prevlabel">Free preview</span><div class="out">'+mdEsc(j.abstract||'(no preview)')+'</div></div></div>';
+ $('pub-out').innerHTML='<div class="out"><div class="pub-done-t">✓ Your link is live</div><div class="pub-done-l">Preview page</div><a href="'+j.page_url+'">'+j.page_url+'</a><div class="pub-done-l">Paywall link for agents</div><a href="'+j.url+'">'+j.url+'</a><div class="pub-done-btns"><button type="button" class="ghost" data-copy="0">Copy page link</button><button type="button" class="ghost" data-copy="1">Copy paywall link</button><button type="button" class="ghost" data-copy="2">Copy test curl</button></div><span id="f-copy-status" class="hint" style="display:block"></span><div class="agent-curl">'+mdEsc(agentCurl)+'</div><p class="pub-done-note">Bookmark these links — there is no account to find them later. Unpaid requests get a 402 at $'+price.toFixed(2)+'; you keep $'+(((Math.round(price*100)*10000-Math.max(Math.round(price*100)*200,10000))/1000000).toFixed(2))+' per read (2% fee, 1¢ minimum on this new link), paid to '+payto+' in USDC on Base.</p><div class="freeprev"><span class="pub-prevlabel">Free preview</span><div class="out">'+mdEsc(j.abstract||'(no preview)')+'</div></div></div>';
  document.querySelectorAll('#pub-out [data-copy]').forEach(function(b){b.addEventListener('click',function(){fCopy(+b.dataset.copy)})});
 }
 refreshSavedWalletNote();

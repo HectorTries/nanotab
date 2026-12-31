@@ -87,7 +87,7 @@ export interface SmartWallet {
   mockSign(msg: string): Promise<Hex>;
   getAddress(): Address;
   /** Build the X-Payment header value for a 402 retry. */
-  paymentHeader(args: { to: string; amountCents: string; asset?: string; feeBps?: number; feeTo?: Address }): Promise<string>;
+  paymentHeader(args: { to: string; amountCents: string; asset?: string; feeBps?: number; feeTo?: Address; minFeeUnits?: bigint }): Promise<string>;
   /** USDC balance of this wallet on Base mainnet (base units). */
   getUsdcBalance(): Promise<bigint>;
 }
@@ -104,11 +104,11 @@ export function createSmartWallet(privateKey: `0x${string}`): SmartWallet {
     account.signMessage({ message: paymentMessage(args) });
   const signSplitPayment = async (args: { to: string; amountCents: string; asset: string; feeTo: string; feeAmount: string; merchantAmount: string }): Promise<Hex> =>
     account.signMessage({ message: splitPaymentMessage(args) });
-  const paymentHeader = async (args: { to: string; amountCents: string; asset?: string; feeBps?: number; feeTo?: Address }): Promise<string> => {
+  const paymentHeader = async (args: { to: string; amountCents: string; asset?: string; feeBps?: number; feeTo?: Address; minFeeUnits?: bigint }): Promise<string> => {
     const asset = args.asset ?? USDC_BASE;
     // Protocol-fee split committed into the signature (non-optional).
     const gross = centsToUsdcUnits(args.amountCents);
-    const { feeUnits, netUnits } = splitFeeUnits(gross, args.feeBps ?? NANOTAB_FEE_BPS_DEFAULT);
+    const { feeUnits, netUnits } = splitFeeUnits(gross, args.feeBps ?? NANOTAB_FEE_BPS_DEFAULT, args.minFeeUnits ?? 0n);
     const feeTo = args.feeTo ?? resolveFeeWallet();
     const signature = await signSplitPayment({
       to: args.to, amountCents: args.amountCents, asset,
@@ -197,6 +197,8 @@ export async function submitSplitUserOp(args: {
   amountCents: string;
   feeWallet?: Address;
   feeBps?: number;
+  /** Minimum fee in USDC base units (hosted stamped listings advertise 10000n = $0.01 via 402 terms). Default 0n = pure bps. */
+  minFeeUnits?: bigint;
   pimlicoKey?: string;
   rpcUrl?: string;
   /** Permit allowance override (USDC base units). Default: gross + 200_000 gas allowance. */
@@ -210,8 +212,9 @@ export async function submitSplitUserOp(args: {
   const feeWallet = (args.feeWallet ?? resolveFeeWallet()) as Address;
   // Atomic fee split ALWAYS: [transfer(merchant, net), transfer(feeWallet, fee)].
   // No single-transfer bypass — the protocol fee is non-optional.
-  const calls: SplitCall[] = buildSplitCalls({ merchant: args.merchant, feeWallet, amountCents: args.amountCents, feeBps });
-  const { feeUnits, netUnits } = splitFeeUnits(centsToUsdcUnits(args.amountCents), feeBps);
+  const minFeeUnits = args.minFeeUnits ?? 0n;
+  const calls: SplitCall[] = buildSplitCalls({ merchant: args.merchant, feeWallet, amountCents: args.amountCents, feeBps, minFeeUnits });
+  const { feeUnits, netUnits } = splitFeeUnits(centsToUsdcUnits(args.amountCents), feeBps, minFeeUnits);
 
   const owner = privateKeyToAccount(args.privateKey);
   const client = createPublicClient({ chain: base, transport: http(args.rpcUrl ?? RPC_URL) });
@@ -373,12 +376,20 @@ export function resolveFeeWallet(explicit?: Address): Address {
   return v as Address;
 }
 
-/** Gross USDC base units → { feeUnits, netUnits } at feeBps. */
-export function splitFeeUnits(grossUnits: bigint, feeBps: number = NANOTAB_FEE_BPS_DEFAULT): {
+/** Gross USDC base units → { feeUnits, netUnits } at feeBps.
+ *  minFeeUnits (default 0n = pure bps) floors the fee: fee = max(pure, min).
+ *  Hosted stamped listings advertise a $0.01 minimum via 402 terms; the
+ *  self-host tier never sets one (no non-zero SDK default, by design).
+ *  Fail closed: 0 < fee < gross, else throw — mirrors server verify. */
+export function splitFeeUnits(grossUnits: bigint, feeBps: number = NANOTAB_FEE_BPS_DEFAULT, minFeeUnits: bigint = 0n): {
   feeUnits: bigint;
   netUnits: bigint;
 } {
-  const feeUnits = (grossUnits * BigInt(feeBps)) / 10_000n;
+  const pureFeeUnits = (grossUnits * BigInt(feeBps)) / 10_000n;
+  const feeUnits = pureFeeUnits > minFeeUnits ? pureFeeUnits : minFeeUnits;
+  if (!(feeUnits > 0n && feeUnits < grossUnits)) {
+    throw new Error(`fee amount impossible (need 0 < fee < ${grossUnits} units gross, computed ${feeUnits})`);
+  }
   return { feeUnits, netUnits: grossUnits - feeUnits };
 }
 
@@ -401,10 +412,12 @@ export function buildSplitCalls(args: {
   feeWallet: Address;
   amountCents: string;
   feeBps?: number;
+  minFeeUnits?: bigint;
 }): SplitCall[] {
   const gross = centsToUsdcUnits(args.amountCents);
-  const { feeUnits, netUnits } = splitFeeUnits(gross, args.feeBps ?? NANOTAB_FEE_BPS_DEFAULT);
+  const { feeUnits, netUnits } = splitFeeUnits(gross, args.feeBps ?? NANOTAB_FEE_BPS_DEFAULT, args.minFeeUnits ?? 0n);
   if (feeUnits <= 0n) throw new Error('fee rounds to zero: raise amount or lower feeBps');
+  if (netUnits <= 0n) throw new Error('seller net must be positive: fee meets or exceeds gross');
   return [
     { to: USDC_BASE, abi: ERC20_ABI, functionName: 'transfer', args: [args.merchant, netUnits] },
     { to: USDC_BASE, abi: ERC20_ABI, functionName: 'transfer', args: [args.feeWallet, feeUnits] },
@@ -483,6 +496,8 @@ export async function buildPaymasterUserOp(args: {
   feeWallet?: Address;
   /** Fee in basis points (default 200 = 2% managed gateway; pass 10 for self-host 0.1%). */
   feeBps?: number;
+  /** Minimum fee in USDC base units (hosted stamped listings: 10000n = $0.01). Default 0n = pure bps. */
+  minFeeUnits?: bigint;
   /** Also expose the viem-7702 `calls` array shape (see buildSplitCalls). */
   includeCalls?: boolean;
 }): Promise<PaymasterUserOp & { calls?: SplitCall[]; feeWallet: Address; feeBps: number; feeUnits: bigint; netUnits: bigint }> {
@@ -491,11 +506,11 @@ export async function buildPaymasterUserOp(args: {
   const feeBps = args.feeBps ?? NANOTAB_FEE_BPS_DEFAULT;
   const feeWallet = args.feeWallet ?? resolveFeeWallet();
   void 0; // feeWallet always set: resolveFeeWallet() falls back to NANOTAB_PROTOCOL_WALLET
-  const calls = buildSplitCalls({ merchant: args.to, feeWallet, amountCents: args.amountCents, feeBps });
+  const calls = buildSplitCalls({ merchant: args.to, feeWallet, amountCents: args.amountCents, feeBps, minFeeUnits: args.minFeeUnits ?? 0n });
   // Atomic split: executeBatch([USDC, USDC], [0, 0],
   //   [transfer(merchant, net), transfer(FEE_WALLET, fee)]).
   const callData = encodeSplitBatchCallData(calls);
-  const { feeUnits, netUnits } = splitFeeUnits(centsToUsdcUnits(args.amountCents), feeBps);
+  const { feeUnits, netUnits } = splitFeeUnits(centsToUsdcUnits(args.amountCents), feeBps, args.minFeeUnits ?? 0n);
   const paymaster = args.paymaster ?? CIRCLE_PAYMASTER_BASE;
   // Circle TokenPaymaster data: validationGas + postOpGas (uint128 each)
   // followed by the fee-token (USDC). Conservative defaults; the bundler

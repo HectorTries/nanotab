@@ -11,6 +11,9 @@
 // Hector controls) but NEVER falls through to MERCHANT_WALLET.
 export const NANOTAB_PROTOCOL_WALLET = '0xc47b6d6a4137373ab169aeeedb95971d4939ef0b';
 export const PROTOCOL_FEE_BPS = 200; // 2% managed-gateway fee, non-optional (self-host middleware: 10 = 0.1%)
+// Minimum platform fee for stamped hosted listings: $0.01 = 10,000 USDC base
+// units. Fee = max(bps math, minFeeUnits); minFeeUnits=0n (default) = pure bps.
+export const PROTOCOL_MIN_FEE_UNITS = 10000n;
 
 export const USDC_BASE_MAINNET = '0x833589fCD6eDb6E08f4C7c32D4F71B54bda02913';
 export const NANOTAB_NETWORK = 'base';
@@ -81,7 +84,7 @@ export function verifyPayment(header: string, to: string, amountCents: string): 
  * Fee recipient = feeWalletOverride, else NANOTAB_PROTOCOL_WALLET.
  * The X-Payment proof MUST carry `split` with:
  *   - split.feeTo == fee recipient (exact)
- *   - split.feeAmount == floor(gross * feeBps / 10_000) in USDC base units
+ *   - split.feeAmount == max(floor(gross * feeBps / 10_000), minFeeUnits) in USDC base units (minFeeUnits defaults 0 = pure bps)
  *   - split.merchantAmount == gross − fee
  * Missing/wrong split → throw. No exceptions, no single-transfer bypass.
  */
@@ -90,9 +93,17 @@ export function verifyFeeSplit(
   amountCents: string,
   feeBps: number = PROTOCOL_FEE_BPS,
   feeWalletOverride?: string,
+  minFeeUnits: bigint = 0n,
 ): { feeUnits: bigint; netUnits: bigint; feeTo: string } {
   const gross = centsToUnits(amountCents);
-  const feeUnits = (gross * BigInt(feeBps)) / 10_000n;
+  const pureFeeUnits = (gross * BigInt(feeBps)) / 10_000n;
+  const feeUnits = pureFeeUnits > minFeeUnits ? pureFeeUnits : minFeeUnits;
+  // Fail closed: the fee leg must be positive and strictly below gross, or
+  // the seller net would be zero/negative. A mis-stamped record can never
+  // produce a zero fee or a non-positive merchant leg.
+  if (!(feeUnits > 0n && feeUnits < gross)) {
+    throw new Error(`fee amount impossible (need 0 < fee < ${gross} units gross, computed ${feeUnits})`);
+  }
   const netUnits = gross - feeUnits;
   // Protocol fee is NON-OPTIONAL: every paid call carries the split.
   // No back-compat single-transfer bypass.
@@ -117,9 +128,13 @@ export function centsToUnits(cents: string): bigint {
   return BigInt(cents) * 10n ** BigInt(USDC_DECIMALS - 2);
 }
 
-export function splitFee(amountCents: string, feeBps: number): { feeUnits: bigint; netUnits: bigint } {
+export function splitFee(amountCents: string, feeBps: number, minFeeUnits: bigint = 0n): { feeUnits: bigint; netUnits: bigint } {
   const gross = centsToUnits(amountCents);
-  const feeUnits = (gross * BigInt(feeBps)) / 10_000n;
+  const pureFeeUnits = (gross * BigInt(feeBps)) / 10_000n;
+  const feeUnits = pureFeeUnits > minFeeUnits ? pureFeeUnits : minFeeUnits;
+  if (!(feeUnits > 0n && feeUnits < gross)) {
+    throw new Error(`fee amount impossible (need 0 < fee < ${gross} units gross, computed ${feeUnits})`);
+  }
   return { feeUnits, netUnits: gross - feeUnits };
 }
 

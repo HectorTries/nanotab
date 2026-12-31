@@ -22,7 +22,11 @@ export interface PaymentAccept {
   asset: string;
   fee?: string;
   feeTo?: string;
-  extra?: { fee?: string; feeTo?: string };
+  /** Minimum fee advertised by the server, USD string (e.g. '$0.01') on stamped hosted listings. */
+  feeMin?: string;
+  /** Minimum fee in USDC base units (e.g. '10000' = $0.01). Mirrors extra.feeMinUnits. */
+  feeMinUnits?: string;
+  extra?: { fee?: string; feeTo?: string; feeMin?: string; feeMinUnits?: string };
 }
 
 export interface X402Spec {
@@ -122,6 +126,19 @@ export function acceptFeeBps(accept: PaymentAccept): number {
   return Math.round(parseFloat(m[1]) * 100);
 }
 
+/** Minimum fee in USDC base units from the 402 terms (hosted stamped listings
+ *  advertise 10000 = $0.01). Absent on self-host/founding 402s → 0n (pure bps). */
+export function acceptMinFeeUnits(accept: PaymentAccept): bigint {
+  const raw = accept.extra?.feeMinUnits ?? accept.feeMinUnits;
+  if (raw === undefined || raw === null || raw === '') return 0n;
+  try {
+    const v = BigInt(String(raw));
+    return v > 0n ? v : 0n;
+  } catch {
+    return 0n;
+  }
+}
+
 /** Fee recipient advertised by the server (wins over local env so the split matches verify). */
 export function acceptFeeTo(accept: PaymentAccept): string | undefined {
   const v = accept.feeTo ?? accept.extra?.feeTo;
@@ -183,7 +200,8 @@ export async function nanotabFetch(url: string, opts: FetchOptions = {}): Promis
   // Mandatory protocol-fee split: computed up-front, committed into the signature.
   // Server-advertised feeTo/fee win so the split matches server-side verify.
   const feeTo = (acceptFeeTo(accept) as `0x${string}` | undefined) ?? resolveFeeWallet();
-  const { feeUnits, netUnits } = splitFeeUnits(centsToUsdcUnits(amountCents), feeBps);
+  const minFeeUnits = acceptMinFeeUnits(accept);
+  const { feeUnits, netUnits } = splitFeeUnits(centsToUsdcUnits(amountCents), feeBps, minFeeUnits);
   const split = { feeTo, feeAmount: feeUnits.toString(), merchantAmount: netUnits.toString() };
   if (walletKey) {
     const wallet = createSmartWallet(walletKey);
@@ -217,6 +235,7 @@ export async function nanotabFetch(url: string, opts: FetchOptions = {}): Promis
       merchant: accept.payTo as `0x${string}`,
       amountCents,
       feeBps,
+      minFeeUnits,
       ...(feeTo ? { feeWallet: feeTo } : feeArg ? { feeWallet: feeArg } : {}),
     });
     if (!sub.success) throw new Error(`UserOp reverted: ${sub.txHash}`);
