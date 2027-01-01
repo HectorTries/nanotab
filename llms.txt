@@ -50,3 +50,10 @@ Set your wallet key once: `export NANOTAB_WALLET_KEY=0x…`
 - WordPress crypto paywall: https://nanotab.dev/wordpress.html
 - Stripe alternative for micropayments: https://nanotab.dev/stripe-alternative.html
 - Live $0.05 test endpoint (402 until paid): https://gateway.nanotab.dev/health
+
+## Companies House API (paid, x402)
+
+- Company snapshot ($0.05 USDC on Base): https://gateway.nanotab.dev/companieshouse/snapshot?company_number=<8-char>
+- Filing history ($0.10 USDC on Base): https://gateway.nanotab.dev/companieshouse/changes?company_number=<8-char>&since=<YYYY-MM-DD>
+- No Companies House API key needed for buyers; returns 402 until paid.
+- Landing page: https://nanotab.dev/companies-house-api.html

@@ -2250,6 +2250,10 @@ Every paywalled post shows a few sentences free — a real abstract taken from t
 - x402 discovery: ${origin}/.well-known/x402
 - Main site: https://nanotab.dev
 
+## Companies House API for agents
+
+Paid Companies House endpoints for AI agents, no Companies House API key needed for buyers: company snapshot at https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400 ($0.05 USDC on Base) and filing history at https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&since=2026-01-01 ($0.10 USDC on Base), both via x402 and returning 402 until paid. Landing page: https://nanotab.dev/companies-house-api.html
+
 ## How agents pay (x402, USDC on Base)
 
 1. GET ${origin}/r/<slug> with Accept: application/json (or any agent HTTP client) and no payment: you get HTTP 402 with a JSON price quote (x402 v2: network eip155:8453, asset USDC 0x833589fCD6eDb6E08f4C7c32D4F71B54BdA4B4E5, per-listing amount and payTo wallet, 2% NanoTab fee split).
@@ -2292,6 +2296,7 @@ async function handleSitemap(req: Request, env: Env): Promise<Response> {
     url(`${origin}/terms`),
     url(`${origin}/privacy`),
     url(`${origin}/refunds`),
+    url(`${origin}/companies-house-api.html`, '2027-01-01'),
     ...listings.map((l) => url(`${origin}/p/${l.slug}`, l.created_at)),
   ];
   const body = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${lines.join('\n')}\n</urlset>\n`;
