@@ -2252,7 +2252,7 @@ Every paywalled post shows a few sentences free — a real abstract taken from t
 
 ## Companies House API for agents
 
-Paid Companies House endpoints for AI agents, no Companies House API key needed for buyers: company snapshot at https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400 ($0.05 USDC on Base) and filing history at https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&since=2026-01-01 ($0.10 USDC on Base), both via x402 and returning 402 until paid. Landing page: https://nanotab.dev/companies-house-api.html
+Paid Companies House endpoints for AI agents, no Companies House API key needed for buyers: company snapshot at https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400 ($0.05 USDC on Base) and filing history at https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&since=2026-01-01 ($0.02 USDC on Base, flat per check including empty-delta checks), both via x402 and returning 402 until paid. Landing page: https://nanotab.dev/companies-house-api.html
 
 ## How agents pay (x402, USDC on Base)
 

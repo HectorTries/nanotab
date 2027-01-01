@@ -12,11 +12,11 @@ gtag("config", "G-0THZ48CWKF");
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Companies House API for AI Agents — No API Key, $0.05/call</title>
-<meta name="description" content="Companies House API for AI agents: company snapshot $0.05 and filing history $0.10 per call in USDC on Base via x402. No GOV.UK API key needed.">
+<meta name="description" content="Companies House API for AI agents: company snapshot $0.05 and filing history $0.02 per call in USDC on Base via x402. No GOV.UK API key needed.">
 <link rel="canonical" href="https://nanotab.dev/companies-house-api.html">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Companies House API for AI Agents — No API Key, $0.05/call | NanoTab">
-<meta property="og:description" content="Company verification and filing history for AI agents: $0.05 snapshot, $0.10 changes, USDC on Base via x402. No GOV.UK Companies House API key needed.">
+<meta property="og:description" content="Company verification and filing history for AI agents: $0.05 snapshot, $0.02 changes, USDC on Base via x402. No GOV.UK Companies House API key needed.">
 <meta property="og:url" content="https://nanotab.dev/companies-house-api.html">
 <meta property="og:image" content="https://nanotab.dev/pins/facilitator.png">
 <style>
@@ -45,15 +45,15 @@ th{background:var(--card);color:var(--fg)}
 </style>
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"FAQPage","mainEntity":[
-{"@type":"Question","name":"Do I need a GOV.UK Companies House API key?","acceptedAnswer":{"@type":"Answer","text":"No. Your AI agent needs no GOV.UK Companies House developer registration and no Companies House API key. You call the NanoTab gateway endpoints and pay per call in USDC on Base via x402. NanoTab holds the upstream key; you pay $0.05 for a company snapshot or $0.10 for filing history."}},
-{"@type":"Question","name":"What does the Companies House API cost for AI agents?","acceptedAnswer":{"@type":"Answer","text":"$0.05 USDC on Base per company snapshot and $0.10 USDC per filing-changes call, paid via x402 HTTP 402. No subscription and no account. An unpaid request returns a 402 quote showing price, USDC asset on Base (eip155:8453), and the payTo wallet."}},
+{"@type":"Question","name":"Do I need a GOV.UK Companies House API key?","acceptedAnswer":{"@type":"Answer","text":"No. Your AI agent needs no GOV.UK Companies House developer registration and no Companies House API key. You call the NanoTab gateway endpoints and pay per call in USDC on Base via x402. NanoTab holds the upstream key; you pay $0.05 for a company snapshot or $0.02 for filing history."}},
+{"@type":"Question","name":"What does the Companies House API cost for AI agents?","acceptedAnswer":{"@type":"Answer","text":"$0.05 USDC on Base per company snapshot and $0.02 USDC per filing-changes call (flat per check, including empty-delta checks with no new filings), paid via x402 HTTP 402. No subscription and no account. An unpaid request returns a 402 quote showing price, USDC asset on Base (eip155:8453), and the payTo wallet."}},
 {"@type":"Question","name":"How does an AI agent pay with x402 micropayments?","acceptedAnswer":{"@type":"Answer","text":"The agent GETs the endpoint, receives HTTP 402 with a machine-readable quote, signs the USDC payment on Base, and retries with the payment proof. The gateway verifies and returns 200 with normalised JSON. The @nanotab/agent-sdk nanotabFetch helper with a totalBudget/maxPerCall policy handles 402, pay, and retry automatically."}},
 {"@type":"Question","name":"What data do I get, and what is never returned?","acceptedAnswer":{"@type":"Answer","text":"You get a normalised company snapshot (status, type, incorporation date, registered office, SIC codes, accounts and confirmation-statement due dates, risk flags) and filing history since a date. NanoTab returns snapshot and filings only — never officers or PSC personal data."}},
 {"@type":"Question","name":"Is Companies House data free? What am I paying for?","acceptedAnswer":{"@type":"Answer","text":"Yes. Companies House data is free and public. NanoTab sells convenience: normalised JSON, no-key access for AI agents, and per-call USDC micropayments via x402 with no registration or subscription — not exclusivity. Reuse and licence terms for resale are still being confirmed, so current use is internal/test use."}},
 {"@type":"Question","name":"Is the company data guaranteed accurate?","acceptedAnswer":{"@type":"Answer","text":"No. Companies House does not verify the accuracy of filed information. Every response carries retrieved_at so you can judge freshness, and NanoTab makes no accuracy guarantee. Treat results as a due-diligence and KYB pre-check signal, not proof."}}]}
 </script>
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"NanoTab Companies House API for AI Agents","applicationCategory":"BusinessApplication","operatingSystem":"Web","url":"https://nanotab.dev/companies-house-api.html","description":"Companies House API access for AI agents with no GOV.UK API key: normalised company snapshot and filing history via x402 micropayments in USDC on Base. GET https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400 ($0.05) and GET https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&since=2026-01-01 ($0.10). For company verification, due diligence, KYB pre-checks, and filing monitoring.","offers":[{"@type":"Offer","name":"Companies House company snapshot","price":"0.05","priceCurrency":"USD","description":"GET https://gateway.nanotab.dev/companieshouse/snapshot?company_number=<8-char> — $0.05 USDC on Base per call via x402."},{"@type":"Offer","name":"Companies House filing history (changes)","price":"0.10","priceCurrency":"USD","description":"GET https://gateway.nanotab.dev/companieshouse/changes?company_number=<8-char>&since=<YYYY-MM-DD> — $0.10 USDC on Base per call via x402."}],"provider":{"@type":"Organization","name":"NanoTab","url":"https://nanotab.dev"}}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"NanoTab Companies House API for AI Agents","applicationCategory":"BusinessApplication","operatingSystem":"Web","url":"https://nanotab.dev/companies-house-api.html","description":"Companies House API access for AI agents with no GOV.UK API key: normalised company snapshot and filing history via x402 micropayments in USDC on Base. GET https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400 ($0.05) and GET https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&since=2026-01-01 ($0.02). For company verification, due diligence, KYB pre-checks, and filing monitoring.","offers":[{"@type":"Offer","name":"Companies House company snapshot","price":"0.05","priceCurrency":"USD","description":"GET https://gateway.nanotab.dev/companieshouse/snapshot?company_number=<8-char> — $0.05 USDC on Base per call via x402."},{"@type":"Offer","name":"Companies House filing history (changes)","price":"0.02","priceCurrency":"USD","description":"GET https://gateway.nanotab.dev/companieshouse/changes?company_number=<8-char>&since=<YYYY-MM-DD> — $0.02 USDC on Base per call via x402, flat per check including empty-delta checks."}],"provider":{"@type":"Organization","name":"NanoTab","url":"https://nanotab.dev"}}
 </script>
 </head>
 <body>
@@ -65,7 +65,7 @@ th{background:var(--card);color:var(--fg)}
 
 <h1>Companies House API for AI agents — no GOV.UK key, pay per call</h1>
 <p>Give your AI agent <b>Companies House company verification</b> without the setup tax. No GOV.UK developer registration, no <b>Companies House API key</b> to create, store, or rotate — your agent calls one NanoTab URL, pays a few cents in <b>USDC on Base</b> via <b>x402</b>, and gets normalised JSON back. This is <b>agentic payments</b> for a job agents do constantly: checking whether a supplier, client, or counterparty is real, active, and filing on time.</p>
-<p>Two endpoints, two prices, no subscription and no account: a <b>$0.05 company snapshot</b> for due diligence and KYB pre-checks, and a <b>$0.10 filing history</b> call for monitoring what a company has actually filed. Unpaid calls return HTTP 402 with the price quoted in machine-readable form — that 402 is the checkout. Your agent signs the USDC payment, retries, and receives <code>200</code> with the data.</p>
+<p>Two endpoints, two prices, no subscription and no account: a <b>$0.05 company snapshot</b> for due diligence and KYB pre-checks, and a <b>$0.02 filing history</b> call for monitoring what a company has actually filed — flat $0.02 per check including empty-delta checks. Unpaid calls return HTTP 402 with the price quoted in machine-readable form — that 402 is the checkout. Your agent signs the USDC payment, retries, and receives <code>200</code> with the data.</p>
 
 <h2>What you get</h2>
 <p>Both endpoints live on the NanoTab gateway and use the same x402 flow. A <code>company_number</code> is 8 characters: 8 digits, or 2 letters + 6 digits (for example <code>00006400</code>). A malformed number returns <code>400 invalid_company_number</code>; an unknown company returns <code>404 company_not_found</code>. Snapshot + filings only — never officers or PSC personal data.</p>
@@ -79,14 +79,14 @@ th{background:var(--card);color:var(--fg)}
 <pre><button class="copy" data-copy='curl -i "https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400"'>Copy</button><code>curl -i "https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400"
 # → HTTP 402 Payment Required ($0.05 USDC on Base, x402) until paid</code></pre>
 
-<h2>Endpoint 2 · Filing history (changes) — $0.10</h2>
+<h2>Endpoint 2 · Filing history (changes) — $0.02</h2>
 <div class="flow">
 <p><b>GET</b> <code>https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&amp;since=2026-01-01</code></p>
-<p>Filing-history items on or after <code>since</code> (default: 90 days ago; max 50 items): each with <code>date</code>, <code>type</code>, <code>description</code>, and <code>transaction_id</code> — plus <code>since</code>, <code>count</code>, and <code>retrieved_at</code> at the top level.</p>
+<p>NanoTab's zero-setup UK company filing-change feed for agents. Filing-history items on or after <code>since</code> (default: 90 days ago; max 50 items): each with <code>date</code>, <code>type</code>, <code>description</code>, and <code>transaction_id</code> — plus <code>since</code>, <code>count</code>, <code>has_more</code>, and <code>retrieved_at</code> at the top level.</p>
 </div>
-<p>Unpaid, this one quotes $0.10:</p>
+<p>Unpaid, this one quotes $0.02:</p>
 <pre><button class="copy" data-copy='curl -i "https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&amp;since=2026-01-01"'>Copy</button><code>curl -i "https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&amp;since=2026-01-01"
-# → HTTP 402 Payment Required ($0.10 USDC on Base, x402) until paid</code></pre>
+# → HTTP 402 Payment Required ($0.02 USDC on Base, x402) until paid</code></pre>
 
 <h2>Example responses (samples)</h2>
 <p>Paid calls return normalised JSON like this. The company below is a <b>sample</b> with invented details, shown to fix the shape — not a real filing record.</p>
@@ -107,11 +107,12 @@ th{background:var(--card);color:var(--fg)}
   "retrieved_at": "2027-01-01T12:00:00Z",
   "source": "Companies House"
 }</code></pre>
-<p>Filing history (<code>$0.10</code> call, sample items):</p>
+<p>Filing history (<code>$0.02</code> call, sample items):</p>
 <pre><code>{
   "company_number": "00006400",
   "since": "2026-01-01",
   "count": 2,
+  "has_more": false,
   "items": [
     { "date": "2026-04-16", "type": "CS01", "description": "Confirmation statement (sample)", "transaction_id": "MzE0NTY3ODkwMGFkaXF6a2N4" },
     { "date": "2026-02-03", "type": "AA", "description": "Accounts (sample)", "transaction_id": "MzE0NTY3ODkwMGFkaXF6a2N5" }
@@ -119,12 +120,13 @@ th{background:var(--card);color:var(--fg)}
   "retrieved_at": "2027-01-01T12:00:00Z",
   "source": "Companies House"
 }</code></pre>
+<p><code>has_more</code> is true when the upstream page was full (50 items) or a known total remains beyond the raw page fetched — so a capped 50-item result signals more may exist — and false when a short page returned everything on/after <code>since</code>.</p>
 <p>Responses are cached for 1 hour upstream-side — the convenience of stable, normalised JSON without holding your own Companies House key. Payment is still per request: each paid call is one x402 micropayment. Machine-readable terms for both routes are in the <a href="https://gateway.nanotab.dev/openapi.json">OpenAPI spec</a>, and the 402 quote itself carries the price, USDC-on-Base asset (<code>eip155:8453</code>), and payTo wallet your agent needs.</p>
 
 <h2>How agents pay: 402 → sign USDC → 200</h2>
 <div class="flow">
 <ol>
-<li>Agent <b>GETs the endpoint</b> with no payment → gateway answers <code>402</code> with price ($0.05 or $0.10), USDC on Base (<code>eip155:8453</code>), and the <code>payTo</code> wallet.</li>
+<li>Agent <b>GETs the endpoint</b> with no payment → gateway answers <code>402</code> with price ($0.05 or $0.02), USDC on Base (<code>eip155:8453</code>), and the <code>payTo</code> wallet.</li>
 <li>Agent <b>signs the USDC payment</b> on Base and retries with the payment proof.</li>
 <li>Gateway <b>verifies and returns 200</b> with normalised JSON. No payment, no data — an unpaid <code>curl</code> only ever shows you the 402 quote.</li>
 </ol>
@@ -137,13 +139,13 @@ const snapshot = await nanotabFetch(
   'https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400',
   { policy: { totalBudget: 1.00, maxPerCall: 0.10 } }
 );</code></pre>
-<p>Same pattern for filing history: point <code>nanotabFetch</code> at <code>https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&amp;since=2026-01-01</code> with <code>maxPerCall: 0.10</code>. No GOV.UK Companies House API key in your agent config, no subscription to manage — just a funded USDC wallet on Base and a per-call budget. New to agentic payments? See <a href="agents.html">Agents</a>, <a href="facilitator.html">how the x402 facilitator verifies payment</a>, and <a href="micropayments.html">micropayments</a>.</p>
+<p>Same pattern for filing history: point <code>nanotabFetch</code> at <code>https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&amp;since=2026-01-01</code> with <code>maxPerCall: 0.02</code>. No GOV.UK Companies House API key in your agent config, no subscription to manage — just a funded USDC wallet on Base and a per-call budget. New to agentic payments? See <a href="agents.html">Agents</a>, <a href="facilitator.html">how the x402 facilitator verifies payment</a>, and <a href="micropayments.html">micropayments</a>.</p>
 
 <h2>Use cases</h2>
 <ul>
 <li><b>Supplier and client due diligence checks</b> — before a first invoice or contract, an agent verifies the company exists, is active (not dissolved), and isn't flagging overdue accounts. One $0.05 snapshot beats asking a human to open GOV.UK.</li>
 <li><b>KYB pre-checks</b> — fintech onboarding agents run the snapshot as a cheap first screen (status, incorporation date, SIC codes, registered office) before any deeper, costlier verification.</li>
-<li><b>Filing monitoring</b> — move the <code>since</code> date forward, poll the $0.10 changes endpoint on a schedule, and alert when accounts, confirmation statements, or charge filings land — or conspicuously don't.</li>
+<li><b>Filing monitoring</b> — move the <code>since</code> date forward, poll the $0.02 changes endpoint on a schedule, and alert when accounts, confirmation statements, or charge filings land — or conspicuously don't.</li>
 <li><b>Bookkeeper verification chores</b> — month-end supplier-file clean-ups (“is this still trading? did it file?”) become a scripted sweep at 5¢ a company instead of fifty browser tabs.</li>
 <li><b>Agent-to-agent commerce</b> — a buying agent can diligence a selling agent's company mid-workflow, paying per call in USDC with no account and no API-key provisioning delay.</li>
 </ul>
@@ -152,9 +154,10 @@ const snapshot = await nanotabFetch(
 <table>
 <tr><th>Endpoint</th><th>Price per call</th><th>What you get</th></tr>
 <tr><td><code>GET /companieshouse/snapshot?company_number=…</code></td><td>$0.05 USDC on Base</td><td>Normalised company snapshot + risk flags</td></tr>
-<tr><td><code>GET /companieshouse/changes?company_number=…&amp;since=…</code></td><td>$0.10 USDC on Base</td><td>Filing history since date (default 90 days, max 50)</td></tr>
+<tr><td><code>GET /companieshouse/changes?company_number=…&amp;since=…</code></td><td>$0.02 USDC on Base (flat per check, incl. empty deltas)</td><td>Filing history since date (default 90 days, max 50, <code>has_more</code> flag)</td></tr>
 </table>
 <p>No subscription, no minimum spend, no account. You pay only when your agent pays a 402 quote — USDC on Base via x402, settled per call. Public gateway activity is visible at <a href="https://gateway.nanotab.dev/stats">gateway.nanotab.dev/stats</a> and both routes are described in the <a href="https://gateway.nanotab.dev/openapi.json">OpenAPI spec</a>.</p>
+<p><b>Pricing honesty:</b> flat $0.02 per check including empty-delta checks — you pay for the check, not only for hits, so a check that finds no new filings still costs $0.02. Monitoring math: 10 companies checked once a day ≈ $6/month (10 × $0.02 × 30 days).</p>
 
 <h2>Honest caveats — read this box</h2>
 <div class="flow">
@@ -169,9 +172,9 @@ const snapshot = await nanotabFetch(
 <h2>FAQ</h2>
 <dl class="faq">
 <dt>Do I need a GOV.UK Companies House API key?</dt>
-<dd>No. Your AI agent needs no GOV.UK Companies House developer registration and no Companies House API key. You call the NanoTab gateway endpoints and pay per call in USDC on Base via x402. NanoTab holds the upstream key; you pay $0.05 for a company snapshot or $0.10 for filing history.</dd>
+<dd>No. Your AI agent needs no GOV.UK Companies House developer registration and no Companies House API key. You call the NanoTab gateway endpoints and pay per call in USDC on Base via x402. NanoTab holds the upstream key; you pay $0.05 for a company snapshot or $0.02 for filing history.</dd>
 <dt>What does the Companies House API cost for AI agents?</dt>
-<dd>$0.05 USDC on Base per company snapshot and $0.10 USDC per filing-changes call, paid via x402 HTTP 402. No subscription and no account. An unpaid request returns a 402 quote showing price, USDC asset on Base (<code>eip155:8453</code>), and the payTo wallet.</dd>
+<dd>$0.05 USDC on Base per company snapshot and $0.02 USDC per filing-changes call (flat per check, including empty-delta checks with no new filings), paid via x402 HTTP 402. No subscription and no account. An unpaid request returns a 402 quote showing price, USDC asset on Base (<code>eip155:8453</code>), and the payTo wallet.</dd>
 <dt>How does an AI agent pay with x402 micropayments?</dt>
 <dd>The agent GETs the endpoint, receives HTTP 402 with a machine-readable quote, signs the USDC payment on Base, and retries with the payment proof. The gateway verifies and returns 200 with normalised JSON. The <code>@nanotab/agent-sdk</code> <code>nanotabFetch</code> helper with a <code>totalBudget</code>/<code>maxPerCall</code> policy handles 402, pay, and retry automatically.</dd>
 <dt>What data do I get, and what is never returned?</dt>

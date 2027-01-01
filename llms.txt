@@ -54,6 +54,6 @@ Set your wallet key once: `export NANOTAB_WALLET_KEY=0x…`
 ## Companies House API (paid, x402)
 
 - Company snapshot ($0.05 USDC on Base): https://gateway.nanotab.dev/companieshouse/snapshot?company_number=<8-char>
-- Filing history ($0.10 USDC on Base): https://gateway.nanotab.dev/companieshouse/changes?company_number=<8-char>&since=<YYYY-MM-DD>
+- Filing history ($0.02 USDC on Base, flat per check incl. empty-delta checks): https://gateway.nanotab.dev/companieshouse/changes?company_number=<8-char>&since=<YYYY-MM-DD>
 - No Companies House API key needed for buyers; returns 402 until paid.
 - Landing page: https://nanotab.dev/companies-house-api.html

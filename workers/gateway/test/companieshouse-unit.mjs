@@ -165,7 +165,7 @@ const SNAPSHOT_FIXTURE = {
   check('probe desc prefixed NanoTab:', body.resource.description.startsWith('NanoTab:'));
   r = await call('/companieshouse/changes?company_number=ab123456&since=2026-01-01', env);
   body = await r.json();
-  check('probe changes -> 402 $0.10', r.status === 402 && body.accepts[0].amount === '100000' && body.resource.url === 'https://gateway.nanotab.dev/companieshouse/changes');
+  check('probe changes -> 402 $0.02', r.status === 402 && body.accepts[0].amount === '20000' && body.resource.url === 'https://gateway.nanotab.dev/companieshouse/changes');
   check('probe changes bazaar sample output', body.extensions.bazaar.info.output.example.items[0].transaction_id === 'MzAwMDAwMDAwMWE');
   r = await call('/cdp/report', env);
   body = await r.json();
@@ -217,6 +217,7 @@ const SNAPSHOT_FIXTURE = {
   let r = await call('/companieshouse/changes?company_number=00000001&since=2026-01-01', makeEnv(), fakeCtx(), true);
   let body = await r.json();
   check('(d) changes filters on/after since', r.status === 200 && body.since === '2026-01-01' && body.count === 2 && body.items[0].transaction_id === 'ON1' && body.items[1].transaction_id === 'NEW1', JSON.stringify(body).slice(0, 200));
+  check('(d) has_more false on short page (total_results == raw items, despite since filter)', body.has_more === false, `has_more=${body.has_more}`);
   check('(d) changes normalised fields + attribution', body.items[0].date === '2026-01-01' && body.items[0].type === 'AA' && body.items[0].description === 'on-since accounts' && body.source === 'Companies House' && !Number.isNaN(Date.parse(body.retrieved_at)));
   check('(d) one upstream call with items_per_page=50', state.chCalls.length === 1 && state.chCalls[0].url.includes('items_per_page=50') && state.chCalls[0].url.includes('start_index=0'));
 
@@ -225,6 +226,13 @@ const SNAPSHOT_FIXTURE = {
   r = await call('/companieshouse/changes?company_number=00000001&since=2026-01-01', makeEnv(), fakeCtx(), true);
   body = await r.json();
   check('(d) changes caps at 50 items', body.count === 50 && body.items.length === 50 && body.items[49].transaction_id === 'T49');
+  check('(d) has_more true on full page (>=50 raw items)', body.has_more === true, `has_more=${body.has_more}`);
+
+  // Known total beyond the raw page fetched => has_more true even on a short page.
+  state.chHandler = () => ({ status: 200, json: { items: [{ date: '2026-06-15', type: 'CS01', description: 'confirmation statement', transaction_id: 'NEW1' }], total_results: 99 } });
+  r = await call('/companieshouse/changes?company_number=00000001&since=2026-01-01', makeEnv(), fakeCtx(), true);
+  body = await r.json();
+  check('(d) has_more true when total_results exceeds raw items fetched', body.has_more === true && body.count === 1, `has_more=${body.has_more}`);
 
   const today = new Date().toISOString().slice(0, 10);
   const dflt = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
@@ -286,7 +294,7 @@ const SNAPSHOT_FIXTURE = {
   const r = await call('/openapi.json', env);
   const doc = await r.json();
   check('openapi has CH paths + intact flagship/stats', !!doc.paths['/companieshouse/snapshot'] && !!doc.paths['/companieshouse/changes'] && !!doc.paths['/cdp/report'] && !!doc.paths['/stats'] && !!doc.paths['/']);
-  check('openapi CH prices $0.05/$0.10', doc.paths['/companieshouse/snapshot'].get['x-payment-info'].price.amount === '0.05' && doc.paths['/companieshouse/changes'].get['x-payment-info'].price.amount === '0.10');
+  check('openapi CH prices $0.05/$0.02', doc.paths['/companieshouse/snapshot'].get['x-payment-info'].price.amount === '0.05' && doc.paths['/companieshouse/changes'].get['x-payment-info'].price.amount === '0.02');
 }
 
 process.exit(fail ? 1 : 0);

@@ -669,9 +669,9 @@ const CH_CHANGES_PATH = '/companieshouse/changes';
 const CH_SNAPSHOT_URL = 'https://gateway.nanotab.dev/companieshouse/snapshot';
 const CH_CHANGES_URL = 'https://gateway.nanotab.dev/companieshouse/changes';
 const CH_SNAPSHOT_PRICE_UNITS = '50000'; // $0.05 USDC (6 decimals)
-const CH_CHANGES_PRICE_UNITS = '100000'; // $0.10 USDC (6 decimals)
+const CH_CHANGES_PRICE_UNITS = '20000'; // $0.02 USDC (6 decimals)
 const CH_SNAPSHOT_DESC = 'NanoTab: Companies House company profile snapshot (CDP-facilitated)';
-const CH_CHANGES_DESC = 'NanoTab: Companies House filing-history changes since a date (CDP-facilitated)';
+const CH_CHANGES_DESC = 'NanoTab: Companies House filing-history changes since a date (CDP-facilitated) — $0.02 flat per check, including empty-delta checks';
 const CH_COMPANY_NUMBER_RE = /^(\d{8}|[A-Z]{2}\d{6})$/;
 const CH_CACHE_TTL_S = 3600;
 const CH_COMPANY_NUMBER_DESC = 'Companies House company number (8 characters: 8 digits, or 2 letters followed by 6 digits)';
@@ -760,6 +760,7 @@ const CH_CHANGES_BAZAAR = {
         company_number: '00000001',
         since: '2026-10-01',
         count: 1,
+        has_more: false,
         items: [
           { date: '2026-12-01', type: 'AA', description: 'Full accounts made up to 31 December 2025', transaction_id: 'MzAwMDAwMDAwMWE' },
         ],
@@ -854,7 +855,8 @@ function normaliseChSnapshot(json: any, companyNumber: string) {
 }
 
 function normaliseChChanges(json: any, companyNumber: string, since: string) {
-  const items = (Array.isArray(json?.items) ? json.items : [])
+  const rawItems = Array.isArray(json?.items) ? json.items : [];
+  const items = rawItems
     .filter((it: any) => typeof it?.date === 'string' && it.date.slice(0, 10) >= since)
     .slice(0, 50)
     .map((it: any) => ({
@@ -863,10 +865,20 @@ function normaliseChChanges(json: any, companyNumber: string, since: string) {
       description: it.description ?? null,
       transaction_id: it.transaction_id ?? null,
     }));
+  // has_more: upstream is fetched once with start_index=0&items_per_page=50,
+  // so has_more is true when that page was full (>=50 raw items, before the
+  // since filter/cap) or when a known total (total_filing_history /
+  // items_count / total_results) exceeds the raw items fetched. Comparing
+  // against raw (not filtered) items avoids a false positive when `since`
+  // drops old items from a complete short page.
+  const totalRaw = json?.total_filing_history ?? json?.items_count ?? json?.total_results;
+  const total = typeof totalRaw === 'number' && Number.isFinite(totalRaw) ? totalRaw : null;
+  const has_more = rawItems.length >= 50 || (total !== null && total > rawItems.length);
   return {
     company_number: companyNumber,
     since,
     count: items.length,
+    has_more,
     items,
     retrieved_at: new Date().toISOString(),
     source: 'Companies House',
@@ -1603,13 +1615,13 @@ function serveOpenApi(req: Request, env: Env): Response {
         },
         '/companieshouse/changes': {
           get: {
-            summary: 'Companies House filing-history changes since a date (CDP-facilitated, $0.10)',
+            summary: 'Companies House filing-history changes since a date (CDP-facilitated, $0.02 flat per check including empty-delta checks)',
             parameters: [
               { name: 'company_number', in: 'query', required: true, schema: { type: 'string', pattern: '^(\\d{8}|[A-Z]{2}\\d{6})$' } },
               { name: 'since', in: 'query', required: false, schema: { type: 'string', format: 'date', pattern: '^\\d{4}-\\d{2}-\\d{2}$' } },
             ],
             'x-payment-info': {
-              price: { mode: 'fixed', currency: 'USD', amount: '0.10' },
+              price: { mode: 'fixed', currency: 'USD', amount: '0.02' },
               protocols: [{ x402: {} }],
             },
             responses: {

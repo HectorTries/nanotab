@@ -15,7 +15,7 @@ Target keywords: Companies House API, AI agent, agentic payments, x402, micropay
 
 Every AI agent that does business checks eventually hits the same wall. It needs to verify a UK company — is this supplier real, is this client still active, did they file their accounts? — and the obvious source is the Companies House API. Then reality arrives: register a GOV.UK developer account, create an API key, store the secret safely, wire it into your agent, and keep it there forever. For a human team doing this daily, that is fine. For an autonomous agent that needs one company check right now, at 5 cents of value, it is absurd.
 
-I built the bypass. NanoTab now serves two paid Companies House endpoints that any AI agent can call with no Companies House API key at all, paying per call in USDC on Base via the x402 protocol. No registration. No subscription. No account. Your agent pays $0.05 or $0.10, gets normalised JSON, and moves on. This post explains what shipped, how the payment works, and — because I would rather be trusted than impressive — exactly what this is not.
+I built the bypass. NanoTab now serves two paid Companies House endpoints that any AI agent can call with no Companies House API key at all, paying per call in USDC on Base via the x402 protocol. No registration. No subscription. No account. Your agent pays $0.05 or $0.02, gets normalised JSON, and moves on. This post explains what shipped, how the payment works, and — because I would rather be trusted than impressive — exactly what this is not.
 
 ## What shipped
 
@@ -24,10 +24,12 @@ There are two endpoints, both live on the NanoTab gateway.
 **Company snapshot — $0.05 per call:**
 [`GET https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400`](https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400)
 
-**Filing history (changes) — $0.10 per call:**
+**Filing history (changes) — $0.02 per call:**
 [`GET https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&since=2026-01-01`](https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&since=2026-01-01)
 
-A company number is 8 characters: eight digits, or two letters followed by six digits. The snapshot returns one normalised record per company — name, status, company type, incorporation date, dissolution date, registered office address, SIC codes, accounts due date and overdue flag, confirmation statement due date and overdue flag, an `is_disolved` boolean, and a `risk_flags` array drawn from dissolved, accounts overdue, confirmation overdue, and dormant. The changes endpoint returns filing history on or after your `since` date (90 days ago by default, up to 50 items), each item carrying its date, type, description, and transaction ID.
+A company number is 8 characters: eight digits, or two letters followed by six digits. The snapshot returns one normalised record per company — name, status, company type, incorporation date, dissolution date, registered office address, SIC codes, accounts due date and overdue flag, confirmation statement due date and overdue flag, an `is_disolved` boolean, and a `risk_flags` array drawn from dissolved, accounts overdue, confirmation overdue, and dormant. The changes endpoint — NanoTab's zero-setup UK company filing-change feed for agents — returns filing history on or after your `since` date (90 days ago by default, up to 50 items), each item carrying its date, type, description, and transaction ID, plus a `has_more` flag that is true when the upstream page was full (50 items) or a known total remains beyond the raw page fetched, and false when a short page returned everything on/after `since`.
+
+Pricing is flat per check: $0.02 for every changes check, including empty-delta checks that return no new filings — you pay for the check, not only for hits. At that rate, monitoring 10 companies once a day costs about $6/month (10 × $0.02 × 30 days).
 
 Try either URL with curl and you will not get data. You will get HTTP 402 with a machine-readable quote: the price, the asset (USDC on Base, `eip155:8453`), and the wallet to pay. That 402 is not an error. That 402 is the checkout.
 
