@@ -629,7 +629,7 @@ async function serveCdpReport(req: Request, env: Env, ctx?: ExecutionContext): P
   }
   const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
   console.log(`[nanotab-gw][cdp] settled $0.01 for ${CDP_REPORT_PATH}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'} bazaar=${JSON.stringify(settle.extensions?.bazaar ?? null)}`);
-  recordPaidCall(ctx, env, BigInt(CDP_REPORT_PRICE_UNITS));
+  recordPaidCall(ctx, env, BigInt(CDP_REPORT_PRICE_UNITS), 0n, waivedFeeForGross(env, BigInt(CDP_REPORT_PRICE_UNITS)));
   const paymentResponse = {
     success: true,
     transaction: txHash,
@@ -1041,7 +1041,7 @@ async function serveCompaniesHouse(req: Request, env: Env, ctx: ExecutionContext
   }
   const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
   console.log(`[nanotab-gw][ch] settled $${(Number(cfg.amountUnits) / 1e6).toFixed(2)} for ${cfg.url}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'} bazaar=${JSON.stringify(settle.extensions?.bazaar ?? null)}`);
-  recordPaidCall(ctx, env, BigInt(cfg.amountUnits));
+  recordPaidCall(ctx, env, BigInt(cfg.amountUnits), 0n, waivedFeeForGross(env, BigInt(cfg.amountUnits)));
   const paymentResponse = {
     success: true,
     transaction: txHash,
@@ -1476,7 +1476,7 @@ async function serveVerifier(req: Request, env: Env, ctx?: ExecutionContext): Pr
   }
   const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
   console.log(`[nanotab-gw][verify] settled $${(Number(cfg.amountUnits) / 1e6).toFixed(2)} for ${cfg.url}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'} bazaar=${JSON.stringify(settle.extensions?.bazaar ?? null)}`);
-  recordPaidCall(ctx, env, BigInt(cfg.amountUnits));
+  recordPaidCall(ctx, env, BigInt(cfg.amountUnits), 0n, waivedFeeForGross(env, BigInt(cfg.amountUnits)));
   const paymentResponse = {
     success: true,
     transaction: txHash,
@@ -1758,14 +1758,25 @@ async function jevRiskScore(env: Env, opts: {
 }
 
 // --- Paid-call stats (KV-backed marketing numbers, public via GET /stats) ---
-// Keys: total_paid_calls, total_volume_usdc_units, merchant:<addr-lc>, day:YYYY-MM-DD.
+// Keys: total_paid_calls, total_volume_usdc_units, total_fees_usdc_units,
+// total_fees_waived_cdp_usdc_units, merchant:<addr-lc>, day:YYYY-MM-DD.
+// total_fees_usdc_units accumulates the feeUnits actually collected on the
+// self-settled rail (verifyFeeSplit). CDP-facilitated routes settle gross
+// via the facilitator and cannot split a fee leg, so collected fee is 0;
+// their hypothetical fee (gross * feeBps) is tracked separately in
+// total_fees_waived_cdp_usdc_units and exposed on /stats.
 // Fire-and-forget: never blocks the paid response; all KV errors swallowed.
 async function kvIncr(kv: KVNamespace, key: string, by: number): Promise<void> {
   const cur = Number((await kv.get(key)) ?? 0);
   await kv.put(key, String(cur + by));
 }
 
-function recordPaidCall(ctx: ExecutionContext | undefined, env: Env, grossUnits: bigint): void {
+// Hypothetical NanoTab fee for a CDP-settled call (waived — tracked, not collected).
+function waivedFeeForGross(env: Env, grossUnits: bigint): bigint {
+  return (grossUnits * BigInt(Number(env.NANOTAB_FEE_BPS ?? String(PROTOCOL_FEE_BPS)))) / 10_000n;
+}
+
+function recordPaidCall(ctx: ExecutionContext | undefined, env: Env, grossUnits: bigint, feeUnits: bigint = 0n, waivedFeeUnits: bigint = 0n): void {
   const kv = env.NANOTAB_STATS;
   if (!kv) return;
   const day = new Date().toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
@@ -1775,6 +1786,8 @@ function recordPaidCall(ctx: ExecutionContext | undefined, env: Env, grossUnits:
       await Promise.all([
         kvIncr(kv, 'total_paid_calls', 1),
         kvIncr(kv, 'total_volume_usdc_units', Number(grossUnits)),
+        ...(feeUnits > 0n ? [kvIncr(kv, 'total_fees_usdc_units', Number(feeUnits))] : []),
+        ...(waivedFeeUnits > 0n ? [kvIncr(kv, 'total_fees_waived_cdp_usdc_units', Number(waivedFeeUnits))] : []),
         kvIncr(kv, merchantKey, 1),
         kvIncr(kv, `day:${day}`, 1),
       ]);
@@ -1799,6 +1812,8 @@ async function serveStats(req: Request, env: Env): Promise<Response> {
   const num = async (k: string) => Number((await kv?.get(k).catch(() => null)) ?? 0);
   const total_paid_calls = await num('total_paid_calls');
   const total_volume_usdc = (await num('total_volume_usdc_units')) / 1e6;
+  const total_fees_usdc = (await num('total_fees_usdc_units')) / 1e6;
+  const total_fees_waived_cdp_usdc = (await num('total_fees_waived_cdp_usdc_units')) / 1e6;
   let by_merchant: { merchant: string; paid_calls: number }[] = [];
   try {
     const listed = await kv?.list({ prefix: 'merchant:' }).catch(() => null);
@@ -1814,6 +1829,8 @@ async function serveStats(req: Request, env: Env): Promise<Response> {
   const body = JSON.stringify({
     total_paid_calls,
     total_volume_usdc,
+    total_fees_usdc,
+    total_fees_waived_cdp_usdc,
     by_merchant,
     last_7_days,
     fee_wallet: feeRecipient(env),
@@ -1997,7 +2014,7 @@ export default {
     } catch (e) {
       console.log(`[nanotab-gw] replay-registry write failed (non-fatal): ${(e as Error).message}`);
     }
-    recordPaidCall(ctx, env, centsToUnits(env.PRICE_USD_CENTS));
+    recordPaidCall(ctx, env, centsToUnits(env.PRICE_USD_CENTS), feeUnits);
     const out = new Headers(proxied.headers);
     out.set('access-control-allow-origin', '*');
     out.set('x-nanotab', 'settled-onchain');

@@ -460,6 +460,12 @@ function listingCdpBazaar(l: Listing) {
 // The 1¢ minimum fee on stamped listings is likewise waived here: the
 // facilitator settles one gross authorization and cannot split a fee leg,
 // so facilitator copies must stay plain exact with no fee fields.
+// Waived amounts are tracked (not collected): at settle time the
+// hypothetical fee max(pure bps fee, listing minFeeUnits) is incremented
+// into KV `total_fees_waived_cdp_usdc_units` and exposed on /stats as
+// `total_fees_waived_cdp_usdc`. Fees actually collected on the
+// self-settled rail are tracked in KV `total_fees_usdc_units` and exposed
+// on /stats as `total_fees_usdc`.
 function listingCdpRequirements(l: Listing) {
   const priceUnits = centsToUnits(l.price_cents).toString();
   return {
@@ -1374,12 +1380,20 @@ async function handleReadCdp(
     }
   }
 
-  // Paid-call accounting: exactly like the self-settled tail.
+  // Paid-call accounting: exactly like the self-settled tail, plus the
+  // waived-fee tracker. Collected fee on this rail is 0 (see
+  // listingCdpRequirements); record the hypothetical fee the self-settled
+  // rail would have charged: max(pure bps fee, listing minFeeUnits).
+  const grossUnits = centsToUnits(listing.price_cents);
+  const pureFeeUnits = (grossUnits * BigInt(feeBps)) / 10_000n;
+  const minFeeUnitsCdp = listingMinFeeUnits(listing);
+  const waivedFeeUnits = pureFeeUnits > minFeeUnitsCdp ? pureFeeUnits : minFeeUnitsCdp;
   const p = (async () => {
     try {
       const cur = await getListing(kv, slug);
       if (cur) await putListing(kv, { ...cur, paid_calls: (cur.paid_calls ?? 0) + 1 });
       await kvIncr(kv, `listing:${slug}`, 1);
+      await kvIncr(kv, 'total_fees_waived_cdp_usdc_units', Number(waivedFeeUnits));
     } catch (e) {
       console.log(`[nanotab-publish][cdp] stats-log failed (non-fatal): ${(e as Error).message}`);
     }
@@ -1601,12 +1615,14 @@ async function handleRead(req: Request, env: Env, ctx: ExecutionContext | undefi
     console.log(`[nanotab-publish] replay-registry write failed (non-fatal): ${(e as Error).message}`);
   }
 
-  // Paid-call accounting: per-listing paid_calls + listing:<slug> counter.
+  // Paid-call accounting: per-listing paid_calls + listing:<slug> counter
+  // + collected NanoTab fee (feeUnits from verifyFeeSplit, /stats-visible).
   const p = (async () => {
     try {
       const cur = await getListing(kv, slug);
       if (cur) await putListing(kv, { ...cur, paid_calls: (cur.paid_calls ?? 0) + 1 });
       await kvIncr(kv, `listing:${slug}`, 1);
+      await kvIncr(kv, 'total_fees_usdc_units', Number(feeUnits));
     } catch (e) {
       console.log(`[nanotab-publish] stats-log failed (non-fatal): ${(e as Error).message}`);
     }
@@ -2056,6 +2072,8 @@ async function handleStats(req: Request, env: Env): Promise<Response> {
   const paidKeys = (paidListed?.keys ?? []).map((k) => k.name);
   const counts = await Promise.all(paidKeys.map(async (k) => num(k)));
   const total_paid_calls = counts.reduce((a, b) => a + b, 0);
+  const total_fees_usdc = (await num('total_fees_usdc_units')) / 1e6;
+  const total_fees_waived_cdp_usdc = (await num('total_fees_waived_cdp_usdc_units')) / 1e6;
   const rKeys = await listRKeys(kv);
   const allListings = (
     await Promise.all(rKeys.map(async (k) => (await kv.get(k, 'json').catch(() => null)) as Listing | null))
@@ -2063,6 +2081,8 @@ async function handleStats(req: Request, env: Env): Promise<Response> {
   return Response.json(
     {
       total_paid_calls,
+      total_fees_usdc,
+      total_fees_waived_cdp_usdc,
       total_listings: allListings.filter(isLive).length,
       pending_agent_listings: allListings.filter((l) => l.status === 'pending').length,
       fee_wallet: feeRecipientFor(env.FEE_WALLET),
