@@ -1584,6 +1584,7 @@ const SWAP_TIMEOUT_MS = 10_000;
 const SWAP_EVM_RE = /^0x[0-9a-fA-F]{40}$/;
 const SWAP_SHIFT_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
 const SWAP_BTC_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+const SWAP_BASE58_CHARSET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const SWAP_QUOTE_ERROR_CODES = new Set(['QUOTE_UNAVAILABLE', 'METHOD_NOT_FOUND', 'BAD_USER_INPUT']);
 
 // Fail closed unless all three SideShift env values are present and the
@@ -1595,16 +1596,25 @@ function swapConfigured(env: Env): boolean {
   return /^[0-9a-fA-F]{64}$/.test(secret) && /^[0-9a-fA-F]{64}$/.test(pub) && affiliate.length > 0;
 }
 
-// Bech32 charset + practical segwit shapes only: v0 bc1q = 42 chars,
-// v1 bc1p (taproot) = 62 chars. No checksum validation (per v1 spec).
+// Accepted BTC destinations (Hector 2027-01-01: legacy included):
+// bech32 segwit v0 bc1q = 42 chars, v1 bc1p (taproot) = 62 chars, plus
+// legacy Base58 shapes 1... (P2PKH) / 3... (P2SH), 26-35 chars.
+// Charset/shape only, no checksum validation (per v1 spec).
 function isValidBtcAddress(v: unknown): v is string {
   if (typeof v !== 'string') return false;
-  const shapeOk = (v.startsWith('bc1q') && v.length === 42) || (v.startsWith('bc1p') && v.length === 62);
-  if (!shapeOk) return false;
-  for (const ch of v.slice(4)) {
-    if (!SWAP_BTC_CHARSET.includes(ch)) return false;
+  if ((v.startsWith('bc1q') && v.length === 42) || (v.startsWith('bc1p') && v.length === 62)) {
+    for (const ch of v.slice(4)) {
+      if (!SWAP_BTC_CHARSET.includes(ch)) return false;
+    }
+    return true;
   }
-  return true;
+  if ((v.startsWith('1') || v.startsWith('3')) && v.length >= 26 && v.length <= 35) {
+    for (const ch of v) {
+      if (!SWAP_BASE58_CHARSET.includes(ch)) return false;
+    }
+    return true;
+  }
+  return false;
 }
 
 // Real end-user IP for SideShift's x-user-ip requirement: Cloudflare's
@@ -1686,13 +1696,13 @@ function swapConfig(direction: 'usdc-btc' | 'btc-usdc'): CdpRouteConfig {
   const bodyProps = isUsdcBtc
     ? {
         amount_usdc: { type: 'string', description: 'USDC amount to deposit, 5 to 100 inclusive (USD, Base)' },
-        btc_address: { type: 'string', description: 'On-chain BTC destination (bc1q 42 chars or bc1p 62 chars)' },
+        btc_address: { type: 'string', description: 'On-chain BTC destination (bc1q/bc1p segwit or legacy 1.../3... Base58)' },
         refund_address: { type: 'string', description: 'Optional EVM refund address (USDC on Base) if the fixed deposit is missed' },
       }
     : {
         amount_btc: { type: 'string', description: 'BTC amount to deposit, 0.00008 to 0.002 inclusive (on-chain bitcoin)' },
         settle_address: { type: 'string', description: 'USDC destination on Base (0x address)' },
-        refund_btc_address: { type: 'string', description: 'Optional BTC refund address (bc1) if the fixed deposit is missed' },
+        refund_btc_address: { type: 'string', description: 'Optional BTC refund address (bc1 or legacy 1.../3...) if the fixed deposit is missed' },
       };
   const required = isUsdcBtc ? ['amount_usdc', 'btc_address'] : ['amount_btc', 'settle_address'];
   const exampleBody = isUsdcBtc
@@ -2674,7 +2684,7 @@ function serveOpenApi(req: Request, env: Env): Response {
                     type: 'object',
                     properties: {
                       amount_usdc: { type: 'string', description: 'USDC amount, 5 to 100 inclusive' },
-                      btc_address: { type: 'string', description: 'On-chain BTC destination (bc1q 42 chars or bc1p 62 chars)' },
+                      btc_address: { type: 'string', description: 'On-chain BTC destination (bc1q/bc1p segwit or legacy 1.../3... Base58)' },
                       refund_address: { type: 'string', description: 'Optional EVM refund address (USDC on Base)' },
                     },
                     required: ['amount_usdc', 'btc_address'],
@@ -2708,7 +2718,7 @@ function serveOpenApi(req: Request, env: Env): Response {
                     properties: {
                       amount_btc: { type: 'string', description: 'BTC amount, 0.00008 to 0.002 inclusive' },
                       settle_address: { type: 'string', description: 'USDC destination on Base (0x address)' },
-                      refund_btc_address: { type: 'string', description: 'Optional BTC refund address (bc1)' },
+                      refund_btc_address: { type: 'string', description: 'Optional BTC refund address (bc1 or legacy 1.../3...)' },
                     },
                     required: ['amount_btc', 'settle_address'],
                   },

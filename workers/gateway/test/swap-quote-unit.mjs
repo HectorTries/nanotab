@@ -8,6 +8,8 @@ import worker from '../src/index.ts';
 const MERCHANT = '0xc47b6d6a4137373ab169aeeedb95971d4939ef0b';
 const BUYER = '0x492100000000000000000000000000000000bd89';
 const BTC_ADDR = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4'; // 42-char bc1q example
+const LEGACY_1 = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa'; // legacy P2PKH example (shape only)
+const LEGACY_3 = '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy'; // legacy P2SH example (shape only)
 const DEPOSIT_BTC = 'bc1q' + 'z'.repeat(38);
 const SETTLE_EVM = '0x' + '3'.repeat(40);
 const AFFILIATE = 'TESTAFF123';
@@ -146,6 +148,13 @@ function happyHandler(call) {
   let r = await postQuote('/tools/usdc-to-btc/quote', env, { amount_usdc: '20', btc_address: 'not-an-address' });
   let body = await r.json();
   check('(1) bad btc_address -> 400 invalid_btc_address', r.status === 400 && body.error === 'invalid_btc_address', JSON.stringify(body));
+  r = await postQuote('/tools/usdc-to-btc/quote', env, { amount_usdc: '20', btc_address: LEGACY_1 });
+  check('(1) legacy 1... btc_address accepted -> 402', r.status === 402);
+  r = await postQuote('/tools/usdc-to-btc/quote', env, { amount_usdc: '20', btc_address: LEGACY_3 });
+  check('(1) legacy 3... btc_address accepted -> 402', r.status === 402);
+  r = await postQuote('/tools/usdc-to-btc/quote', env, { amount_usdc: '20', btc_address: '1not!valid0addressxxxxxxxxxx' });
+  body = await r.json();
+  check('(1) malformed legacy -> 400 invalid_btc_address', r.status === 400 && body.error === 'invalid_btc_address', JSON.stringify(body));
   r = await postQuote('/tools/usdc-to-btc/quote', env, { amount_usdc: 4, btc_address: BTC_ADDR });
   body = await r.json();
   check('(1) amount 4 -> 400', r.status === 400, JSON.stringify(body));

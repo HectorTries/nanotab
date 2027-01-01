@@ -2258,7 +2258,7 @@ Third-party provider APIs can be listed by a trusted agent via POST https://gate
 
 Zero-custody USDC↔BTC swap quotes for agents ($0.01 per quote, CDP-facilitated): POST https://gateway.nanotab.dev/tools/usdc-to-btc/quote ({amount_usdc, btc_address, refund_address?}) and POST https://gateway.nanotab.dev/tools/btc-to-usdc/quote ({amount_btc, settle_address, refund_btc_address?}). Each paid call returns a SideShift fixed shift — a deposit address, the exact amount to send, the settle amount, and a ~15-minute expiry. NanoTab never holds the swap principal: you send the exact deposit amount directly from your own wallet to the SideShift deposit address and SideShift settles directly to your destination; NanoTab only receives the flat $0.01 quote fee via CDP.
 
-v1 is on-chain BTC only (bitcoin network; bc1q/bc1p addresses — Lightning is not supported). Limits: $5–$100 USDC, or 0.00008–0.002 BTC. Send the deposit EXACTLY and before expires_at or the shift expires/is refunded to your refund address. Track it free at https://gateway.nanotab.dev/tools/swap/status/{shift_id} — treat the shift_id as sensitive, anyone holding it can view the order page.
+v1 is on-chain BTC only (bitcoin network; bc1q/bc1p or legacy 1.../3... addresses — Lightning is not supported). Limits: $5–$100 USDC, or 0.00008–0.002 BTC. Send the deposit EXACTLY and before expires_at or the shift expires/is refunded to your refund address. Track it free at https://gateway.nanotab.dev/tools/swap/status/{shift_id} — treat the shift_id as sensitive, anyone holding it can view the order page.
 
 ## How agents pay (x402, USDC on Base)
 

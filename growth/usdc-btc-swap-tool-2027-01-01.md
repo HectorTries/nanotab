@@ -29,7 +29,7 @@ Deposit USDC on Base, settle on-chain BTC (`bitcoin` network).
 | Request field | Type | Rules |
 |---|---|---|
 | `amount_usdc` | string or number | 5–100 inclusive (USD) |
-| `btc_address` | string | bc1q segwit v0 (42 chars) or bc1p taproot (62 chars), bech32 charset |
+| `btc_address` | string | bc1q segwit v0 (42 chars), bc1p taproot (62 chars), or legacy 1.../3... Base58 (26-35 chars) |
 | `refund_address` | string, optional | EVM `0x` + 40 hex (USDC-on-Base refund destination) |
 
 ### BTC → USDC (`btc-usdc`)
@@ -40,7 +40,7 @@ Deposit on-chain BTC (`bitcoin`), settle USDC on Base.
 |---|---|---|
 | `amount_btc` | string or number | 0.00008–0.002 inclusive |
 | `settle_address` | string | EVM `0x` + 40 hex (USDC-on-Base destination) |
-| `refund_btc_address` | string, optional | bc1q/bc1p (BTC refund destination) |
+| `refund_btc_address` | string, optional | bc1q/bc1p or legacy 1.../3... (BTC refund destination) |
 
 Limits rationale (SideShift live probe, 2027-01-01): USDC/base → BTC/bitcoin quotes from ~7.08 USDC; BTC/bitcoin → USDC/base from 0.00006102 BTC. The v1 tool limits ($5–100 / 0.00008–0.002 BTC) sit inside those ranges; out-of-range upstream quotes return `400 amount_out_of_range` with `depositRangeMin`/`depositRangeMax` when SideShift provides them.
 
