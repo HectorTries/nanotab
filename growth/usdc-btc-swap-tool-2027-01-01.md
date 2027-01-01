@@ -127,6 +127,58 @@ Response headers on success: `x-nanotab: settled-cdp`, `x-nanotab-swap: <directi
 
 `GET /tools/swap/status/{shift_id}` (free, no payment) returns a subset of SideShift shift fields when present: `id, status, depositCoin, depositNetwork, settleCoin, settleNetwork, depositAmount, settleAmount, depositAddress, settleAddress, depositHash, settleHash, expiresAt, averageShiftSeconds, rate, issue, createdAt, updatedAt`, plus a `note` warning that the id is sensitive. Statuses include `waiting, pending, processing, review, settling, settled, refund, refunded, expired`. Unknown id → `404 shift_not_found`.
 
+## Gasless deposit relay
+
+`POST https://gateway.nanotab.dev/tools/swap/deposit` — **free** (no x402 charge, no NanoTab fee recorded), **USDC→BTC fixed shifts only**. After a paid quote returns a `waiting` shift, the buyer signs the USDC deposit instead of broadcasting it: the CDP facilitator verifies and settles the signed authorisation, submitting the transaction gaslessly (the buyer wallet needs 0 ETH). This concerns only the USDC→BTC deposit leg; BTC→USDC deposits are still sent manually as on-chain BTC transfers. CDP facilitator quota applies to every relay (verify + settle).
+
+Request:
+
+```json
+{
+  "shift_id": "…",
+  "authorization": {
+    "from": "0x… (buyer)",
+    "to": "0x… (shift depositAddress)",
+    "value": "8000000",
+    "validAfter": "…",
+    "validBefore": "…",
+    "nonce": "0x… (64 hex)"
+  },
+  "signature": "0x… (130 hex, 65 bytes)"
+}
+```
+
+`value`, `validAfter`, and `validBefore` are decimal integer strings (safe integer numbers are accepted and canonicalised to strings). The signature is over EIP-712 `transferWithAuthorization` with domain **USD Coin v2 on Base (chain 8453)**. Server-side enforcement before any CDP call: `to` must equal the shift `depositAddress` (case-insensitive), `value` must equal the exact USDC units of `depositAmount`, `validBefore` must be ≤ the shift `expiresAt` (and ≤ 900s out, &gt; now), the shift must be `USDC/base → BTC/bitcoin` with status `waiting`, and each authorisation/shift can be relayed only once (KV anti-replay keys written only after successful settlement, so a corrected retry remains possible after a settlement failure).
+
+Success `200`:
+
+```json
+{
+  "shift_id": "…",
+  "status": "deposit_submitted",
+  "transaction": "0x… (CDP settlement tx)",
+  "payer": "0x… (buyer)",
+  "network": "eip155:8453",
+  "deposit_address": "0x… (SideShift deposit)",
+  "amount_usdc": "8",
+  "custody": "zero — signed authorisation sent funds directly from buyer to SideShift; NanoTab never held the principal"
+}
+```
+
+Zero custody: the moved authorisation can only transfer the exact amount to the exact SideShift deposit address before expiry — NanoTab cannot redirect it. CDP verify always runs before settle, funds move buyer → SideShift directly, and the principal never touches NanoTab (no `recordPaidCall` — the $0.01 quote fee remains the only NanoTab volume).
+
+| Status | `error` | Meaning |
+|---|---|---|
+| 400 | `invalid_json` | Bad JSON or body over the cap |
+| 400 | `invalid_authorization` | Malformed fields/times/signature, `validBefore` past `expiresAt`, or CDP verify rejected it (`reason` included) |
+| 400 | `authorization_mismatch` | `to` or `value` does not exactly match the shift |
+| 400 | `unsupported_shift` | Not a USDC/base → BTC/bitcoin fixed shift |
+| 400 | `missing_user_ip` | No real end-user IP (SideShift requirement) |
+| 404 | `shift_not_found` | Unknown shift id |
+| 409 | `shift_not_waiting` / `shift_expired` / `deposit_already_relayed` | Shift state, or anti-replay hit |
+| 502 | `swap_upstream_error` / `invalid_shift` / `cdp_verify_failed` / `cdp_settlement_failed` | SideShift or CDP failure; no settle on verify failure, no relay mark on settlement failure |
+| 503 | `swap_not_configured` / `cdp_not_configured` / `swap_relay_not_configured` | SideShift keys, CDP keys, or relay KV missing (fail closed) |
+
 ## Fees (read this before quoting users a rate)
 
 Four separate costs; NanoTab receives #3 (via SideShift, later) and #4 (immediately, via CDP):

@@ -2047,6 +2047,252 @@ async function serveSwapStatus(req: Request, env: Env, idRaw: string): Promise<R
   });
 }
 
+// --- Gasless USDC->BTC deposit relay (free, zero custody) ---
+// Security invariant: the moved authorisation can only transfer the exact
+// amount to the exact SideShift deposit address before expiry — NanoTab
+// cannot redirect it; CDP verify is always called before settle; principal
+// never touches NanoTab.
+const SWAP_DEPOSIT_MAX_BODY_BYTES = 16 * 1024;
+const SWAP_DEPOSIT_RELAY_TTL_S = 7 * 24 * 60 * 60; // ~7 days
+
+// Canonical decimal-integer string: safe non-negative integer numbers are
+// stringified; strings must be digits only (leading zeros stripped).
+function canonicalIntString(raw: unknown): string | null {
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw) || raw < 0) return null;
+    return String(raw);
+  }
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    if (!/^\d+$/.test(t)) return null;
+    return BigInt(t).toString();
+  }
+  return null;
+}
+
+// Strict decimal-string -> USDC units (6 decimals): whole part plus an
+// optional fraction of at most 6 digits; no exponent, no sign. Returns
+// null on anything unparseable.
+function usdcUnitsFromDecimal(raw: unknown): bigint | null {
+  let t: string;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    t = String(raw);
+  } else if (typeof raw === 'string') {
+    t = raw.trim();
+  } else {
+    return null;
+  }
+  if (!/^\d+(\.\d{1,6})?$/.test(t)) return null;
+  const [wholeRaw, fracRaw = ''] = t.split('.');
+  const whole = BigInt(wholeRaw || '0');
+  const frac = BigInt((fracRaw + '000000').slice(0, 6) || '0');
+  return whole * 1_000_000n + frac;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+// Free relay: the buyer signs a USDC transferWithAuthorization to the
+// SideShift deposit address; the CDP facilitator settles it (gas paid by
+// the facilitator, not the buyer). No x402 charge and no recordPaidCall —
+// the principal is not NanoTab volume. USDC->BTC fixed shifts only.
+async function serveSwapDeposit(req: Request, env: Env): Promise<Response> {
+  // (1) Parse + validate the body BEFORE any upstream/CDP call.
+  const text = await req.text().catch(() => '');
+  if (new TextEncoder().encode(text).length > SWAP_DEPOSIT_MAX_BODY_BYTES) {
+    return Response.json({ error: 'invalid_json' }, { status: 400 });
+  }
+  let body: any;
+  try { body = JSON.parse(text); } catch { return Response.json({ error: 'invalid_json' }, { status: 400 }); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return Response.json({ error: 'invalid_json' }, { status: 400 });
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const invalidAuth = (): Response => Response.json({ error: 'invalid_authorization' }, { status: 400 });
+  const shiftId: unknown = body.shift_id;
+  if (typeof shiftId !== 'string' || !SWAP_SHIFT_ID_RE.test(shiftId)) return invalidAuth();
+  const rawAuth: any = body.authorization;
+  if (!rawAuth || typeof rawAuth !== 'object' || Array.isArray(rawAuth)) return invalidAuth();
+  const from: unknown = rawAuth.from;
+  const to: unknown = rawAuth.to;
+  if (typeof from !== 'string' || !SWAP_EVM_RE.test(from)) return invalidAuth();
+  if (typeof to !== 'string' || !SWAP_EVM_RE.test(to)) return invalidAuth();
+  const value = canonicalIntString(rawAuth.value);
+  const validAfter = canonicalIntString(rawAuth.validAfter);
+  const validBefore = canonicalIntString(rawAuth.validBefore);
+  if (value === null || validAfter === null || validBefore === null) return invalidAuth();
+  const valueBig = BigInt(value);
+  if (valueBig <= 0n) return invalidAuth();
+  const validAfterBig = BigInt(validAfter);
+  const validBeforeBig = BigInt(validBefore);
+  const nowBig = BigInt(now);
+  if (validAfterBig > nowBig || validBeforeBig <= nowBig || validBeforeBig - nowBig > 900n) return invalidAuth();
+  const nonce: unknown = rawAuth.nonce;
+  if (typeof nonce !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(nonce)) return invalidAuth();
+  const signature: unknown = body.signature;
+  if (typeof signature !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(signature)) return invalidAuth();
+  const authorization = { from, to, value, validAfter, validBefore, nonce };
+  // (2) Fail-closed config gates BEFORE any upstream/CDP call.
+  if (!swapConfigured(env)) {
+    return Response.json({ error: 'swap_not_configured' }, { status: 503 });
+  }
+  if (!env.CDP_API_KEY_ID || !env.CDP_API_KEY_SECRET) {
+    return Response.json({ error: 'cdp_not_configured' }, { status: 503 });
+  }
+  const kv = env.NANOTAB_STATS;
+  if (!kv) {
+    return Response.json({ error: 'swap_relay_not_configured' }, { status: 503 });
+  }
+  // (3) SideShift requires the real end-user IP on proxied calls.
+  const userIp = swapUserIp(req);
+  if (!userIp) {
+    return Response.json({ error: 'missing_user_ip' }, { status: 400 });
+  }
+  // (4) Fetch the shift (signed). No CDP call on any upstream failure.
+  let up: SideshiftResult;
+  try {
+    up = await sideshiftRequest(env, 'GET', `/api/v2/shifts/${shiftId}`, null, userIp);
+  } catch (e) {
+    console.error(`[nanotab-gw][swap-deposit] shift fetch failed id=${shiftId}: ${(e as Error).message} — NOT calling CDP`);
+    return Response.json({ error: 'swap_upstream_error' }, { status: 502 });
+  }
+  if (up.status === 404) {
+    return Response.json({ error: 'shift_not_found' }, { status: 404 });
+  }
+  if (up.status < 200 || up.status >= 300 || !up.json) {
+    console.error(`[nanotab-gw][swap-deposit] shift HTTP ${up.status} id=${shiftId} — NOT calling CDP`);
+    return Response.json({ error: 'swap_upstream_error', upstream_status: up.status }, { status: 502 });
+  }
+  const shift = up.json;
+  // (5) Shift checks, all before CDP.
+  if (shift.depositCoin !== 'USDC' || shift.depositNetwork !== 'base' || shift.settleCoin !== 'BTC' || shift.settleNetwork !== 'bitcoin') {
+    return Response.json({ error: 'unsupported_shift' }, { status: 400 });
+  }
+  if (shift.status !== 'waiting') {
+    return Response.json({ error: 'shift_not_waiting' }, { status: 409 });
+  }
+  const expiresAtMs = Date.parse(String(shift.expiresAt ?? ''));
+  if (Number.isNaN(expiresAtMs)) {
+    return Response.json({ error: 'invalid_shift' }, { status: 502 });
+  }
+  const expiresAtSec = Math.floor(expiresAtMs / 1000);
+  if (expiresAtSec <= now) {
+    return Response.json({ error: 'shift_expired' }, { status: 409 });
+  }
+  if (validBeforeBig > BigInt(expiresAtSec)) return invalidAuth();
+  const expectedUnits = usdcUnitsFromDecimal(shift.depositAmount);
+  if (expectedUnits === null) {
+    return Response.json({ error: 'invalid_shift' }, { status: 502 });
+  }
+  if (to.toLowerCase() !== String(shift.depositAddress ?? '').toLowerCase() || valueBig !== expectedUnits) {
+    return Response.json({ error: 'authorization_mismatch' }, { status: 400 });
+  }
+  // (6) Anti-replay BEFORE CDP verify. Residual KV race is acceptable: the
+  // USDC nonce makes a second on-chain transfer impossible and CDP verify
+  // is the second line of defence.
+  const canonical = JSON.stringify({ shift_id: shiftId, authorization, signature });
+  const hash = await sha256Hex(canonical);
+  const hashKey = `swap-deposit:${hash}`;
+  const shiftKey = `swap-deposit-shift:${shiftId}`;
+  let existingHash: string | null;
+  let existingShift: string | null;
+  try {
+    [existingHash, existingShift] = await Promise.all([kv.get(hashKey), kv.get(shiftKey)]);
+  } catch (e) {
+    console.error(`[nanotab-gw][swap-deposit] relay KV read failed id=${shiftId}: ${(e as Error).message} — failing closed`);
+    return Response.json({ error: 'swap_relay_not_configured' }, { status: 503 });
+  }
+  if (existingHash || existingShift) {
+    return Response.json({ error: 'deposit_already_relayed' }, { status: 409 });
+  }
+  // (7) Facilitator body exactly like the proven live flow (no bazaar).
+  const requirements = {
+    scheme: 'exact',
+    network: 'eip155:8453',
+    amount: value,
+    maxAmountRequired: value,
+    asset: USDC_BASE_MAINNET,
+    payTo: String(shift.depositAddress),
+    maxTimeoutSeconds: Number(validBeforeBig - nowBig),
+    description: 'USDC deposit to SideShift fixed shift via NanoTab relay',
+    mimeType: 'application/json',
+    extra: { name: 'USD Coin', version: '2' },
+  };
+  const facilitatorBody = {
+    x402Version: 2,
+    paymentPayload: {
+      x402Version: 2,
+      resource: { url: 'https://gateway.nanotab.dev/tools/swap/deposit', description: 'USDC deposit to SideShift fixed shift via NanoTab relay', mimeType: 'application/json' },
+      accepted: requirements,
+      payload: { signature, authorization },
+    },
+    paymentRequirements: requirements,
+  };
+  // (8) CDP verify. No settle attempt on verify failure.
+  let verify: { status: number; json: any; extensions?: any };
+  try {
+    verify = await cdpFacilitator(env, CDP_VERIFY_PATH, facilitatorBody);
+  } catch (e) {
+    console.log(`[nanotab-gw][swap-deposit] verify request failed id=${shiftId}: ${(e as Error).message}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  if (verify.status < 200 || verify.status >= 300 || !verify.json) {
+    console.log(`[nanotab-gw][swap-deposit] verify HTTP ${verify.status} id=${shiftId}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  if (!verify.json.isValid) {
+    const reason = String(verify.json.invalidReason || verify.json.invalidMessage || 'payment_invalid').slice(0, 200);
+    console.log(`[nanotab-gw][swap-deposit] verify rejected id=${shiftId}: ${reason}`);
+    return Response.json({ error: 'invalid_authorization', reason }, { status: 400 });
+  }
+  // (9) CDP settle. Do NOT mark relay KV on failure (retry must remain possible).
+  let settle: { status: number; json: any; extensions?: any };
+  try {
+    settle = await cdpFacilitator(env, CDP_SETTLE_PATH, facilitatorBody);
+  } catch (e) {
+    console.error(`[nanotab-gw][swap-deposit] SETTLEMENT FAILED (verify ok, settle request error) id=${shiftId}: ${(e as Error).message}`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  if (settle.status < 200 || settle.status >= 300 || settle.json?.success !== true) {
+    const reason = String(settle.json?.errorReason || settle.json?.errorMessage || `http-${settle.status}`).slice(0, 200);
+    console.error(`[nanotab-gw][swap-deposit] SETTLEMENT FAILED (verify ok) id=${shiftId} reason=${reason}`);
+    return Response.json({ error: 'cdp_settlement_failed', reason }, { status: 502 });
+  }
+  const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
+  const payer = String(settle.json.payer ?? verify.json.payer ?? from);
+  const network = String(settle.json.network ?? NANOTAB_NETWORK_CAIP2);
+  // (10) Mark relay keys, then report the submitted deposit.
+  const kvValue = JSON.stringify({ tx: txHash, payer, shift_id: shiftId, ts: new Date().toISOString() });
+  try {
+    await Promise.all([
+      kv.put(hashKey, kvValue, { expirationTtl: SWAP_DEPOSIT_RELAY_TTL_S }),
+      kv.put(shiftKey, kvValue, { expirationTtl: SWAP_DEPOSIT_RELAY_TTL_S }),
+    ]);
+  } catch (e) {
+    console.error(`[nanotab-gw][swap-deposit] relay KV write failed after settle id=${shiftId} tx=${txHash}: ${(e as Error).message}`);
+  }
+  console.log(`[nanotab-gw][swap-deposit] settled deposit id=${shiftId}: tx=${txHash} payer=${payer}`);
+  return Response.json({
+    shift_id: shiftId,
+    status: 'deposit_submitted',
+    transaction: txHash,
+    payer,
+    network,
+    deposit_address: String(shift.depositAddress),
+    amount_usdc: shift.depositAmount,
+    custody: 'zero — signed authorisation sent funds directly from buyer to SideShift; NanoTab never held the principal',
+  }, {
+    headers: {
+      'cache-control': 'no-store',
+      'access-control-allow-origin': '*',
+      'x-nanotab-swap': 'usdc-btc-deposit',
+    },
+  });
+}
+
 // --- CDP-facilitated x402 endpoint verifier utility ---
 // GET /verify/endpoint?url=<https-url> — $0.05 CDP-facilitated. The URL is
 // validated (SSRF guard) BEFORE any payment challenge; after CDP verify a
@@ -2738,6 +2984,48 @@ function serveOpenApi(req: Request, env: Env): Response {
             },
           },
         },
+        '/tools/swap/deposit': {
+          post: {
+            summary: 'Relay a signed USDC deposit authorisation to a SideShift fixed shift (free, gasless for buyer)',
+            description: 'Free relay for USDC (Base) to BTC fixed shifts only. The caller signs a USDC transferWithAuthorization (EIP-712 domain USD Coin v2 on Base, chain 8453) to the SideShift deposit address for the exact shift amount; NanoTab forwards it to the CDP facilitator, which submits the transaction gaslessly for the buyer. The authorisation can only transfer the exact amount to the exact deposit address before expiry.',
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      shift_id: { type: 'string', pattern: '^[A-Za-z0-9_-]{6,64}$', description: 'SideShift fixed shift id (USDC/base deposit, BTC/bitcoin settle, status waiting)' },
+                      authorization: {
+                        type: 'object',
+                        description: 'Signed USDC transferWithAuthorization fields (EIP-712 domain USD Coin v2, Base)',
+                        properties: {
+                          from: { type: 'string', description: 'Buyer EVM address (0x + 40 hex)' },
+                          to: { type: 'string', description: 'SideShift deposit address (0x + 40 hex; must equal the shift depositAddress)' },
+                          value: { type: 'string', description: 'Exact USDC amount in base units (decimal integer string; must equal the shift depositAmount in units)' },
+                          validAfter: { type: 'string', description: 'Authorisation valid-from, integer epoch seconds (decimal string or safe integer), must be <= now' },
+                          validBefore: { type: 'string', description: 'Authorisation valid-until, integer epoch seconds (decimal string or safe integer), must be > now, within 900s, and <= shift expiresAt' },
+                          nonce: { type: 'string', description: 'Authorisation nonce (0x + 64 hex)' },
+                        },
+                        required: ['from', 'to', 'value', 'validAfter', 'validBefore', 'nonce'],
+                      },
+                      signature: { type: 'string', description: 'EIP-712 signature over the authorisation (0x + 130 hex, 65 bytes)' },
+                    },
+                    required: ['shift_id', 'authorization', 'signature'],
+                  },
+                },
+              },
+            },
+            responses: {
+              '200': { description: 'Deposit submitted via CDP facilitator (status deposit_submitted, transaction hash, payer, deposit_address, amount_usdc)' },
+              '400': { description: 'Invalid authorisation/shape, authorization_mismatch, unsupported_shift, missing_user_ip, or CDP verify rejected the authorisation' },
+              '404': { description: 'Shift not found' },
+              '409': { description: 'Shift not waiting, shift expired, or deposit already relayed (anti-replay)' },
+              '502': { description: 'SideShift upstream error, invalid shift data, CDP verify failed, or CDP settlement failed (no relay mark written on settlement failure)' },
+              '503': { description: 'Swap tool not configured (SideShift keys, CDP keys, or relay KV missing)' },
+            },
+          },
+        },
         '/tools/swap/status/{id}': {
           get: {
             summary: 'SideShift shift status (free, public)',
@@ -3005,6 +3293,9 @@ export default {
     }
     if (req.method === 'POST' && pathname === '/tools/btc-to-usdc/quote') {
       return serveSwapQuote(req, env, ctx, 'btc-usdc');
+    }
+    if (req.method === 'POST' && pathname === '/tools/swap/deposit') {
+      return serveSwapDeposit(req, env);
     }
     if (req.method === 'GET' && pathname.startsWith('/tools/swap/status/')) {
       return serveSwapStatus(req, env, pathname.slice('/tools/swap/status/'.length));
