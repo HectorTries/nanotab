@@ -10,7 +10,8 @@
     "test:settlement": "node test/settlement-failclosed.mjs",
     "test:ch": "node test/companieshouse-unit.mjs",
     "test:verify": "node test/verifier-unit.mjs",
-    "test:provider-api": "node test/provider-api-unit.mjs"
+    "test:provider-api": "node test/provider-api-unit.mjs",
+    "test:swap": "node test/swap-quote-unit.mjs"
   },
   "devDependencies": {
     "wrangler": "^3.114.0"

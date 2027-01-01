@@ -83,6 +83,9 @@ interface Env {
   X402LIST_TOKEN?: string; // x402-list domain-proof token (wrangler secret ONLY, never committed)
   COMPANIES_HOUSE_API_KEY?: string; // Companies House API key (wrangler secret ONLY) — /companieshouse/* routes; unset = fail closed (503)
   PROVIDER_REGISTRATION_KEY?: string; // trusted-agent registration key (wrangler secret ONLY) — /v1/apis/* writes; unset/blank = fail closed (503)
+  SIDESHIFT_SECRET_KEY?: string; // SideShift integrator Ed25519 seed, 64 hex (wrangler secret ONLY) — swap routes; unset/blank = fail closed (503)
+  SIDESHIFT_PUB_KEY?: string; // SideShift integrator Ed25519 public key, 64 hex — swap routes; unset = fail closed (503)
+  SIDESHIFT_AFFILIATE_ID?: string; // SideShift affiliate/integrator id — swap routes; unset/blank = fail closed (503)
 }
 
 // Verify logic (proof checks, fee math, constants) lives in the shared
@@ -1563,6 +1566,477 @@ async function serveProviderApi(req: Request, env: Env, ctx: ExecutionContext | 
   });
 }
 
+// --- Zero-custody USDC<->BTC swap quote tools (v1, SideShift) ---
+// Paid quote+fixed-shift creation proxied to SideShift with the integrator
+// Ed25519 key (signed server-side; buyer payment headers never forwarded).
+// Zero custody: the agent sends the swap principal DIRECTLY to the
+// SideShift depositAddress and SideShift settles directly to the agent
+// destination — NanoTab only ever receives the flat $0.01 CDP fee. v1 is
+// on-chain BTC only (bitcoin network). Ordering mirrors serveCompaniesHouse:
+// validate -> fail-closed gates -> 402 -> decode -> CDP verify with server
+// requirements -> build content (quote + fixed shift) BEFORE settle
+// (upstream failure = error, NO settle) -> CDP settle -> serve.
+const SIDESHIFT_API_BASE = 'https://sideshift.ai';
+const SWAP_PRICE_UNITS = '10000'; // flat $0.01 USDC per quote call (6 decimals)
+const SWAP_COMMISSION_RATE = '0.01'; // SideShift affiliate commission 1% (Hector decision 2027-01-01), baked into rate, paid to integrator in USDT
+const SWAP_MAX_BODY_BYTES = 8 * 1024;
+const SWAP_TIMEOUT_MS = 10_000;
+const SWAP_EVM_RE = /^0x[0-9a-fA-F]{40}$/;
+const SWAP_SHIFT_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
+const SWAP_BTC_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+const SWAP_QUOTE_ERROR_CODES = new Set(['QUOTE_UNAVAILABLE', 'METHOD_NOT_FOUND', 'BAD_USER_INPUT']);
+
+// Fail closed unless all three SideShift env values are present and the
+// keys are exactly 64 hex chars — checked BEFORE any 402 is issued.
+function swapConfigured(env: Env): boolean {
+  const secret = (env.SIDESHIFT_SECRET_KEY ?? '').trim();
+  const pub = (env.SIDESHIFT_PUB_KEY ?? '').trim();
+  const affiliate = (env.SIDESHIFT_AFFILIATE_ID ?? '').trim();
+  return /^[0-9a-fA-F]{64}$/.test(secret) && /^[0-9a-fA-F]{64}$/.test(pub) && affiliate.length > 0;
+}
+
+// Bech32 charset + practical segwit shapes only: v0 bc1q = 42 chars,
+// v1 bc1p (taproot) = 62 chars. No checksum validation (per v1 spec).
+function isValidBtcAddress(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  const shapeOk = (v.startsWith('bc1q') && v.length === 42) || (v.startsWith('bc1p') && v.length === 62);
+  if (!shapeOk) return false;
+  for (const ch of v.slice(4)) {
+    if (!SWAP_BTC_CHARSET.includes(ch)) return false;
+  }
+  return true;
+}
+
+// Real end-user IP for SideShift's x-user-ip requirement: Cloudflare's
+// cf-connecting-ip first, else the first x-forwarded-for entry.
+function swapUserIp(req: Request): string | null {
+  const cf = (req.headers.get('cf-connecting-ip') ?? '').trim();
+  if (cf) return cf;
+  const xff = req.headers.get('x-forwarded-for') ?? '';
+  const first = xff.split(',')[0].trim();
+  return first || null;
+}
+
+function hexToBytesSwap(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+// SideShift Ed25519 signing: message = timestamp(ms string) + METHOD +
+// path (incl. /api + query) + body (exact string sent; '' for GET), no
+// separators. The 32-byte seed is wrapped in a PKCS#8 DER prefix for
+// WebCrypto import. Throws on malformed env hex (callers gate with
+// swapConfigured first, so this stays fail-closed behind the 503 gate).
+async function sideshiftHeaders(env: Env, method: string, path: string, bodyStr: string, userIp: string | null): Promise<Record<string, string>> {
+  const secretHex = (env.SIDESHIFT_SECRET_KEY ?? '').trim();
+  const pubHex = (env.SIDESHIFT_PUB_KEY ?? '').trim();
+  if (!/^[0-9a-fA-F]{64}$/.test(secretHex) || !/^[0-9a-fA-F]{64}$/.test(pubHex)) {
+    throw new Error('sideshift keys not configured (need 64-hex secret/pub)');
+  }
+  const timestamp = Date.now().toString();
+  const seed = hexToBytesSwap(secretHex);
+  const der = new Uint8Array([...[0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20], ...seed]);
+  const key = await crypto.subtle.importKey('pkcs8', der as BufferSource, { name: 'Ed25519' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(`${timestamp}${method}${path}${bodyStr}`)));
+  return {
+    'x-sideshift-key': pubHex,
+    'x-sideshift-timestamp': timestamp,
+    'x-sideshift-signature': bytesToHex(sig),
+    'content-type': 'application/json',
+    ...(userIp ? { 'x-user-ip': userIp } : {}),
+  };
+}
+
+// Exact decimal-string -> sats: split on '.', pad/truncate the fraction to
+// 8 digits, BigInt whole*1e8 + frac. Swap amounts are < 1 BTC (v1 caps),
+// so the Number return is exact.
+function satsFromDecimal(v: unknown): number {
+  const s = String(v ?? '').trim();
+  if (/[eE]/.test(s)) return Math.round(Number(s) * 100_000_000);
+  const neg = s.startsWith('-');
+  const body = neg ? s.slice(1) : s;
+  const [wholeRaw, fracRaw = ''] = body.split('.');
+  const whole = wholeRaw === '' ? 0n : BigInt(wholeRaw || '0');
+  const frac = BigInt((fracRaw + '00000000').slice(0, 8) || '0');
+  const sats = whole * 100_000_000n + frac;
+  return Number(neg ? -sats : sats);
+}
+
+function swapAmountString(raw: unknown): string | null {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    return String(raw);
+  }
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    return /^\d+(\.\d+)?$/.test(t) ? t : null;
+  }
+  return null;
+}
+
+function swapConfig(direction: 'usdc-btc' | 'btc-usdc'): CdpRouteConfig {
+  const isUsdcBtc = direction === 'usdc-btc';
+  const url = `https://gateway.nanotab.dev/tools/${isUsdcBtc ? 'usdc-to-btc' : 'btc-to-usdc'}/quote`;
+  const description = isUsdcBtc
+    ? 'USDC to BTC swap quote via NanoTab ($0.01) — zero custody, you send principal direct to SideShift'
+    : 'BTC to USDC swap quote via NanoTab ($0.01) — zero custody, you send principal direct to SideShift';
+  const exampleBtc = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
+  const exampleEvm = '0x1111111111111111111111111111111111111111';
+  const bodyProps = isUsdcBtc
+    ? {
+        amount_usdc: { type: 'string', description: 'USDC amount to deposit, 5 to 100 inclusive (USD, Base)' },
+        btc_address: { type: 'string', description: 'On-chain BTC destination (bc1q 42 chars or bc1p 62 chars)' },
+        refund_address: { type: 'string', description: 'Optional EVM refund address (USDC on Base) if the fixed deposit is missed' },
+      }
+    : {
+        amount_btc: { type: 'string', description: 'BTC amount to deposit, 0.00008 to 0.002 inclusive (on-chain bitcoin)' },
+        settle_address: { type: 'string', description: 'USDC destination on Base (0x address)' },
+        refund_btc_address: { type: 'string', description: 'Optional BTC refund address (bc1) if the fixed deposit is missed' },
+      };
+  const required = isUsdcBtc ? ['amount_usdc', 'btc_address'] : ['amount_btc', 'settle_address'];
+  const exampleBody = isUsdcBtc
+    ? { amount_usdc: '20', btc_address: exampleBtc }
+    : { amount_btc: '0.0004', settle_address: exampleEvm };
+  const exampleOutput = isUsdcBtc
+    ? {
+        direction: 'usdc-btc', type: 'fixed', shift_id: 'shift_example', status: 'waiting',
+        deposit: { coin: 'USDC', network: 'base', amount: '20', address: exampleBtc },
+        settle: { coin: 'BTC', network: 'bitcoin', amount: '0.00039865', address: exampleBtc, estimated_sats: 39865 },
+        rate: '0.00001993', expires_at: '2027-01-01T00:15:00.000Z', quote_expires_at: '2027-01-01T00:15:00.000Z',
+        average_shift_seconds: 600, status_url: 'https://gateway.nanotab.dev/tools/swap/status/shift_example',
+        nanotab_fee_usdc: 0.01,
+        custody: 'zero — send the exact deposit amount from your own wallet direct to deposit.address; NanoTab never holds the swap principal',
+        retrieved_at: '2027-01-01T00:00:00.000Z', source: 'SideShift via NanoTab',
+      }
+    : {
+        direction: 'btc-usdc', type: 'fixed', shift_id: 'shift_example', status: 'waiting',
+        deposit: { coin: 'BTC', network: 'bitcoin', amount: '0.0004', address: exampleBtc },
+        settle: { coin: 'USDC', network: 'base', amount: '19.95', address: exampleEvm },
+        rate: '49875', expires_at: '2027-01-01T00:15:00.000Z', quote_expires_at: '2027-01-01T00:15:00.000Z',
+        average_shift_seconds: 600, status_url: 'https://gateway.nanotab.dev/tools/swap/status/shift_example',
+        nanotab_fee_usdc: 0.01,
+        custody: 'zero — send the exact deposit amount from your own wallet direct to deposit.address; NanoTab never holds the swap principal',
+        retrieved_at: '2027-01-01T00:00:00.000Z', source: 'SideShift via NanoTab',
+      };
+  return {
+    url,
+    amountUnits: SWAP_PRICE_UNITS,
+    description,
+    inputSchema: { type: 'object', properties: bodyProps, required },
+    bazaar: {
+      info: {
+        title: isUsdcBtc ? 'USDC to BTC swap quote' : 'BTC to USDC swap quote',
+        description,
+        seller: 'NanoTab',
+        input: { type: 'http', method: 'POST', body: exampleBody },
+        output: { type: 'json', example: exampleOutput },
+      },
+      schema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        properties: {
+          input: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', const: 'http' },
+              method: { type: 'string', enum: ['POST'] },
+              body: { type: 'object', properties: bodyProps, required },
+            },
+            required: ['type', 'method'],
+          },
+          output: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', const: 'json' },
+              example: { type: 'object' },
+            },
+          },
+        },
+        required: ['input'],
+      },
+    },
+  };
+}
+
+type SideshiftResult = { status: number; json: any };
+
+// One signed SideShift call. The body object is serialized ONCE here and
+// that exact string is both signed and sent. Throws on network/timeout.
+async function sideshiftRequest(env: Env, method: string, path: string, bodyObj: unknown | null, userIp: string | null): Promise<SideshiftResult> {
+  const bodyStr = bodyObj === null ? '' : JSON.stringify(bodyObj);
+  const headers = await sideshiftHeaders(env, method, path, bodyStr, userIp);
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), SWAP_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`${SIDESHIFT_API_BASE}${path}`, {
+      method,
+      headers,
+      ...(method === 'GET' ? {} : { body: bodyStr }),
+      signal: ctrl.signal,
+    });
+  } finally { clearTimeout(t); }
+  const text = await res.text().catch(() => '');
+  let json: any = null;
+  try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+  return { status: res.status, json };
+}
+
+async function serveSwapQuote(req: Request, env: Env, ctx: ExecutionContext | undefined, direction: 'usdc-btc' | 'btc-usdc'): Promise<Response> {
+  const cfg = swapConfig(direction);
+  const isUsdcBtc = direction === 'usdc-btc';
+  // (1) Parse + validate the body BEFORE any payment challenge (like CH).
+  const text = await req.text().catch(() => '');
+  if (new TextEncoder().encode(text).length > SWAP_MAX_BODY_BYTES) {
+    return Response.json({ error: 'invalid_json' }, { status: 400 });
+  }
+  let body: any;
+  try { body = JSON.parse(text); } catch { return Response.json({ error: 'invalid_json' }, { status: 400 }); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return Response.json({ error: 'invalid_json' }, { status: 400 });
+  }
+  let amountStr: string;
+  let dest: string;
+  let refund: string | undefined;
+  if (isUsdcBtc) {
+    const amt = swapAmountString(body.amount_usdc);
+    const num = amt === null ? NaN : Number(amt);
+    if (amt === null || !Number.isFinite(num) || num < 5 || num > 100) {
+      return Response.json({ error: 'invalid_amount' }, { status: 400 });
+    }
+    amountStr = amt;
+    if (!isValidBtcAddress(body.btc_address)) {
+      return Response.json({ error: 'invalid_btc_address' }, { status: 400 });
+    }
+    dest = body.btc_address;
+    if (body.refund_address !== undefined && body.refund_address !== null) {
+      if (typeof body.refund_address !== 'string' || !SWAP_EVM_RE.test(body.refund_address)) {
+        return Response.json({ error: 'invalid_refund_address' }, { status: 400 });
+      }
+      refund = body.refund_address;
+    }
+  } else {
+    const amt = swapAmountString(body.amount_btc);
+    const num = amt === null ? NaN : Number(amt);
+    if (amt === null || !Number.isFinite(num) || num < 0.00008 || num > 0.002) {
+      return Response.json({ error: 'invalid_amount' }, { status: 400 });
+    }
+    amountStr = amt;
+    if (typeof body.settle_address !== 'string' || !SWAP_EVM_RE.test(body.settle_address)) {
+      return Response.json({ error: 'invalid_settle_address' }, { status: 400 });
+    }
+    dest = body.settle_address;
+    if (body.refund_btc_address !== undefined && body.refund_btc_address !== null) {
+      if (!isValidBtcAddress(body.refund_btc_address)) {
+        return Response.json({ error: 'invalid_refund_address' }, { status: 400 });
+      }
+      refund = body.refund_btc_address;
+    }
+  }
+  // (2) SideShift requires the real end-user IP on proxied calls.
+  const userIp = swapUserIp(req);
+  if (!userIp) {
+    return Response.json({ error: 'missing_user_ip' }, { status: 400 });
+  }
+  // (3) Fail-closed config gates BEFORE issuing a payment challenge.
+  if (!swapConfigured(env)) {
+    return Response.json({ error: 'swap_not_configured' }, { status: 503 });
+  }
+  if (!env.CDP_API_KEY_ID || !env.CDP_API_KEY_SECRET) {
+    return Response.json({ error: 'cdp_not_configured' }, { status: 503 });
+  }
+  if (!env.MERCHANT_WALLET) {
+    return Response.json({ error: 'misconfigured: MERCHANT_WALLET not set' }, { status: 500 });
+  }
+  // (5) No payment header -> 402 challenge.
+  const header = req.headers.get('PAYMENT-SIGNATURE') ?? req.headers.get('X-Payment');
+  if (!header) return cdpRoutePaymentRequiredResponse(env, cfg);
+  // (6) Undecodable payment payload -> 402 malformed (mirror CH).
+  let paymentPayload: any;
+  try {
+    paymentPayload = decodeCdpPaymentPayload(header);
+  } catch {
+    return cdpRoutePaymentRequiredResponse(env, cfg, { error: 'malformed payment payload', code: 'payment_invalid' });
+  }
+  // Server-side canonical requirements; the buyer's accepted block is
+  // never trusted — ours is injected verbatim.
+  const requirements = cdpRequirements(env, cfg);
+  const facilitatorBody = {
+    x402Version: 2,
+    paymentPayload: {
+      x402Version: 2,
+      resource: { url: cfg.url, description: cfg.description, mimeType: 'application/json' },
+      accepted: requirements,
+      payload: paymentPayload?.payload,
+      extensions: { bazaar: cfg.bazaar },
+    },
+    paymentRequirements: requirements,
+  };
+  // (7) CDP verify. Exception / non-2xx -> 502; invalid -> 402.
+  let verify: { status: number; json: any; extensions?: any };
+  try {
+    verify = await cdpFacilitator(env, CDP_VERIFY_PATH, facilitatorBody);
+  } catch (e) {
+    console.log(`[nanotab-gw][swap] verify request failed for ${cfg.url}: ${(e as Error).message}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  if (verify.status < 200 || verify.status >= 300 || !verify.json) {
+    console.log(`[nanotab-gw][swap] verify HTTP ${verify.status} for ${cfg.url}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  console.log(`[nanotab-gw][swap] verify bazaar=${JSON.stringify(verify.extensions?.bazaar ?? null)} for ${cfg.url}`);
+  if (!verify.json.isValid) {
+    const reason = verify.json.invalidReason || verify.json.invalidMessage || 'payment_invalid';
+    console.log(`[nanotab-gw][swap] verify rejected ${cfg.url}: ${reason}`);
+    return cdpRoutePaymentRequiredResponse(env, cfg, { error: String(reason), code: 'payment_invalid' });
+  }
+
+  // (8) Build content BEFORE settle: SideShift quote, then fixed shift.
+  // Upstream failure returns its error WITHOUT settling. The agent's
+  // payment headers are never forwarded upstream.
+  const affiliateId = (env.SIDESHIFT_AFFILIATE_ID ?? '').trim();
+  const quoteBody = isUsdcBtc
+    ? { depositCoin: 'USDC', depositNetwork: 'base', settleCoin: 'BTC', settleNetwork: 'bitcoin', depositAmount: amountStr, settleAmount: null, affiliateId, commissionRate: SWAP_COMMISSION_RATE }
+    : { depositCoin: 'BTC', depositNetwork: 'bitcoin', settleCoin: 'USDC', settleNetwork: 'base', depositAmount: amountStr, settleAmount: null, affiliateId, commissionRate: SWAP_COMMISSION_RATE };
+  let q: SideshiftResult;
+  try {
+    q = await sideshiftRequest(env, 'POST', '/api/v2/quotes', quoteBody, userIp);
+  } catch (e) {
+    console.error(`[nanotab-gw][swap] quote request failed for ${cfg.url}: ${(e as Error).message} — NOT settling`);
+    return Response.json({ error: 'swap_upstream_error' }, { status: 502 });
+  }
+  if (q.status === 400 && q.json && SWAP_QUOTE_ERROR_CODES.has(String(q.json.code))) {
+    const out: Record<string, unknown> = {
+      error: 'amount_out_of_range',
+      message: String(q.json.message ?? q.json.error ?? 'quote unavailable').slice(0, 200),
+    };
+    if (q.json.depositRangeMin !== undefined) out.depositRangeMin = q.json.depositRangeMin;
+    if (q.json.depositRangeMax !== undefined) out.depositRangeMax = q.json.depositRangeMax;
+    console.error(`[nanotab-gw][swap] quote ${String(q.json.code)} for ${cfg.url} — NOT settling`);
+    return Response.json(out, { status: 400 });
+  }
+  if (q.status < 200 || q.status >= 300 || !q.json) {
+    console.error(`[nanotab-gw][swap] quote HTTP ${q.status} for ${cfg.url} — NOT settling`);
+    return Response.json({ error: 'swap_upstream_error', upstream_status: q.status }, { status: 502 });
+  }
+  const shiftBody = {
+    settleAddress: dest,
+    affiliateId,
+    quoteId: q.json.id,
+    ...(refund ? { refundAddress: refund } : {}),
+    externalId: 'nanotab-swap',
+  };
+  let s: SideshiftResult;
+  try {
+    s = await sideshiftRequest(env, 'POST', '/api/v2/shifts/fixed', shiftBody, userIp);
+  } catch (e) {
+    console.error(`[nanotab-gw][swap] shift request failed for ${cfg.url}: ${(e as Error).message} — NOT settling`);
+    return Response.json({ error: 'swap_upstream_error' }, { status: 502 });
+  }
+  if (s.status < 200 || s.status >= 300 || !s.json) {
+    console.error(`[nanotab-gw][swap] shift HTTP ${s.status} for ${cfg.url} — NOT settling`);
+    return Response.json({ error: 'swap_upstream_error', upstream_status: s.status }, { status: 502 });
+  }
+  const shift = s.json;
+  const depositCoin = isUsdcBtc ? 'USDC' : 'BTC';
+  const depositNetwork = isUsdcBtc ? 'base' : 'bitcoin';
+  const settleCoin = isUsdcBtc ? 'BTC' : 'USDC';
+  const settleNetwork = isUsdcBtc ? 'bitcoin' : 'base';
+  const content = {
+    direction,
+    type: 'fixed',
+    shift_id: shift.id,
+    status: shift.status ?? 'waiting',
+    deposit: { coin: depositCoin, network: depositNetwork, amount: shift.depositAmount, address: shift.depositAddress },
+    settle: {
+      coin: settleCoin,
+      network: settleNetwork,
+      amount: shift.settleAmount,
+      address: dest,
+      ...(isUsdcBtc ? { estimated_sats: satsFromDecimal(shift.settleAmount) } : {}),
+    },
+    rate: shift.rate ?? q.json.rate,
+    expires_at: shift.expiresAt,
+    quote_expires_at: q.json.expiresAt,
+    average_shift_seconds: shift.averageShiftSeconds ?? null,
+    status_url: `https://gateway.nanotab.dev/tools/swap/status/${shift.id}`,
+    nanotab_fee_usdc: 0.01,
+    custody: 'zero — send the exact deposit amount from your own wallet direct to deposit.address; NanoTab never holds the swap principal',
+    retrieved_at: new Date().toISOString(),
+    source: 'SideShift via NanoTab',
+  };
+
+  // (9) CDP settle; on failure the content is NOT served.
+  let settle: { status: number; json: any; extensions?: any };
+  try {
+    settle = await cdpFacilitator(env, CDP_SETTLE_PATH, facilitatorBody);
+  } catch (e) {
+    console.error(`[nanotab-gw][swap] SETTLEMENT FAILED (verify ok, settle request error) for ${cfg.url} payer=${verify.json.payer ?? 'unknown'}: ${(e as Error).message} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  if (settle.status < 200 || settle.status >= 300 || !settle.json?.success) {
+    const reason = settle.json?.errorReason || settle.json?.errorMessage || `http-${settle.status}`;
+    console.error(`[nanotab-gw][swap] SETTLEMENT FAILED (verify ok) for ${cfg.url} payer=${verify.json.payer ?? 'unknown'} reason=${reason} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
+  console.log(`[nanotab-gw][swap] settled $${(Number(SWAP_PRICE_UNITS) / 1e6).toFixed(2)} for ${cfg.url}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'} bazaar=${JSON.stringify(settle.extensions?.bazaar ?? null)}`);
+  // (10) Record + serve the built content.
+  recordPaidCall(ctx, env, BigInt(SWAP_PRICE_UNITS), 0n, waivedFeeForGross(env, BigInt(SWAP_PRICE_UNITS)));
+  const paymentResponse = {
+    success: true,
+    transaction: txHash,
+    network: settle.json.network ?? NANOTAB_NETWORK_CAIP2,
+    payer: settle.json.payer ?? verify.json.payer ?? '',
+  };
+  return Response.json(content, {
+    headers: {
+      'access-control-allow-origin': '*',
+      'Payment-Response': btoa(JSON.stringify(paymentResponse)),
+      'x-nanotab': 'settled-cdp',
+      'x-nanotab-swap': direction,
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+// Free, public shift-status read: signed GET proxied to SideShift, subset
+// of fields only. x-user-ip forwarded when available, omitted otherwise.
+async function serveSwapStatus(req: Request, env: Env, idRaw: string): Promise<Response> {
+  if (!SWAP_SHIFT_ID_RE.test(idRaw ?? '')) {
+    return Response.json({ error: 'shift_not_found' }, { status: 404 });
+  }
+  if (!swapConfigured(env)) {
+    return Response.json({ error: 'swap_not_configured' }, { status: 503 });
+  }
+  const userIp = swapUserIp(req);
+  let up: SideshiftResult;
+  try {
+    up = await sideshiftRequest(env, 'GET', `/api/v2/shifts/${idRaw}`, null, userIp);
+  } catch (e) {
+    console.error(`[nanotab-gw][swap] status request failed id=${idRaw}: ${(e as Error).message}`);
+    return Response.json({ error: 'swap_upstream_error' }, { status: 502 });
+  }
+  if (up.status === 404) {
+    return Response.json({ error: 'shift_not_found' }, { status: 404 });
+  }
+  if (up.status < 200 || up.status >= 300 || !up.json) {
+    console.error(`[nanotab-gw][swap] status HTTP ${up.status} id=${idRaw}`);
+    return Response.json({ error: 'swap_upstream_error', upstream_status: up.status }, { status: 502 });
+  }
+  const j = up.json;
+  const fields = ['id', 'status', 'depositCoin', 'depositNetwork', 'settleCoin', 'settleNetwork', 'depositAmount', 'settleAmount', 'depositAddress', 'settleAddress', 'depositHash', 'settleHash', 'expiresAt', 'averageShiftSeconds', 'rate', 'issue', 'createdAt', 'updatedAt'];
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    if (j[f] !== undefined) out[f] = j[f];
+  }
+  out.note = 'shift_id is sensitive — anyone holding it can view the order page';
+  return Response.json(out, {
+    headers: { 'access-control-allow-origin': '*', 'cache-control': 'no-store' },
+  });
+}
+
 // --- CDP-facilitated x402 endpoint verifier utility ---
 // GET /verify/endpoint?url=<https-url> — $0.05 CDP-facilitated. The URL is
 // validated (SSRF guard) BEFORE any payment challenge; after CDP verify a
@@ -2188,6 +2662,87 @@ function serveOpenApi(req: Request, env: Env): Response {
             },
           },
         },
+        '/tools/usdc-to-btc/quote': {
+          post: {
+            summary: 'USDC (Base) to BTC (on-chain) fixed swap quote + shift (CDP-facilitated, $0.01, zero custody)',
+            description: 'Creates a SideShift quote and fixed shift. The caller sends the exact deposit amount (amount_usdc) directly to deposit.address from their own wallet; NanoTab never holds the swap principal — it only receives the flat $0.01 CDP fee. On-chain BTC only (bitcoin network); Lightning is not supported in v1.',
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      amount_usdc: { type: 'string', description: 'USDC amount, 5 to 100 inclusive' },
+                      btc_address: { type: 'string', description: 'On-chain BTC destination (bc1q 42 chars or bc1p 62 chars)' },
+                      refund_address: { type: 'string', description: 'Optional EVM refund address (USDC on Base)' },
+                    },
+                    required: ['amount_usdc', 'btc_address'],
+                  },
+                },
+              },
+            },
+            'x-payment-info': {
+              price: { mode: 'fixed', currency: 'USD', amount: '0.01' },
+              protocols: [{ x402: {} }],
+            },
+            responses: {
+              '200': { description: 'Fixed shift JSON (deposit address/amount, settle amount, expiry ~15 min, status_url)' },
+              '400': { description: 'Invalid body/amount/address, or amount_out_of_range from SideShift' },
+              '402': { description: 'Payment Required' },
+              '502': { description: 'SideShift upstream error or CDP settlement failed (not settled on upstream error)' },
+              '503': { description: 'Swap tool not configured (SideShift or CDP keys missing)' },
+            },
+          },
+        },
+        '/tools/btc-to-usdc/quote': {
+          post: {
+            summary: 'BTC (on-chain) to USDC (Base) fixed swap quote + shift (CDP-facilitated, $0.01, zero custody)',
+            description: 'Creates a SideShift quote and fixed shift. The caller sends the exact deposit amount (amount_btc) directly to deposit.address from their own wallet; NanoTab never holds the swap principal — it only receives the flat $0.01 CDP fee. On-chain BTC only (bitcoin network); Lightning is not supported in v1.',
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      amount_btc: { type: 'string', description: 'BTC amount, 0.00008 to 0.002 inclusive' },
+                      settle_address: { type: 'string', description: 'USDC destination on Base (0x address)' },
+                      refund_btc_address: { type: 'string', description: 'Optional BTC refund address (bc1)' },
+                    },
+                    required: ['amount_btc', 'settle_address'],
+                  },
+                },
+              },
+            },
+            'x-payment-info': {
+              price: { mode: 'fixed', currency: 'USD', amount: '0.01' },
+              protocols: [{ x402: {} }],
+            },
+            responses: {
+              '200': { description: 'Fixed shift JSON (deposit address/amount, settle amount, expiry ~15 min, status_url)' },
+              '400': { description: 'Invalid body/amount/address, or amount_out_of_range from SideShift' },
+              '402': { description: 'Payment Required' },
+              '502': { description: 'SideShift upstream error or CDP settlement failed (not settled on upstream error)' },
+              '503': { description: 'Swap tool not configured (SideShift or CDP keys missing)' },
+            },
+          },
+        },
+        '/tools/swap/status/{id}': {
+          get: {
+            summary: 'SideShift shift status (free, public)',
+            description: 'Returns a subset of the SideShift shift fields. The shift_id is sensitive — anyone holding it can view the order page.',
+            parameters: [
+              { name: 'id', in: 'path', required: true, schema: { type: 'string', pattern: '^[A-Za-z0-9_-]{6,64}$' } },
+            ],
+            responses: {
+              '200': { description: 'Shift status subset JSON' },
+              '404': { description: 'Shift not found' },
+              '502': { description: 'SideShift upstream error' },
+              '503': { description: 'Swap tool not configured (SideShift keys missing)' },
+            },
+          },
+        },
         '/stats': {
           get: {
             summary: 'Paid-call stats (free)',
@@ -2432,6 +2987,17 @@ export default {
     }
     if (req.method === 'GET' && pathname === CH_CHANGES_PATH) {
       return serveCompaniesHouse(req, env, ctx, 'changes');
+    }
+    // Zero-custody USDC<->BTC swap quote tools (SideShift-proxied, fail
+    // closed until SIDESHIFT_* secrets are set) + free shift-status read.
+    if (req.method === 'POST' && pathname === '/tools/usdc-to-btc/quote') {
+      return serveSwapQuote(req, env, ctx, 'usdc-btc');
+    }
+    if (req.method === 'POST' && pathname === '/tools/btc-to-usdc/quote') {
+      return serveSwapQuote(req, env, ctx, 'btc-usdc');
+    }
+    if (req.method === 'GET' && pathname.startsWith('/tools/swap/status/')) {
+      return serveSwapStatus(req, env, pathname.slice('/tools/swap/status/'.length));
     }
     if (req.method === 'GET' && pathname === VERIFY_PATH) return serveVerifier(req, env, ctx);
     // Generic provider API listing: registration/directory plus the paid
