@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-0THZ48CWKF"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag("js", new Date());
+gtag("config", "G-0THZ48CWKF");
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NanoTab vs Hyperliquid: Which Should You Use for AI Agent Payments? (2027)</title>
+<meta name="description" content="NanoTab vs Hyperliquid compared for 2027: per-call USDC paywall vs perpetuals DEX and builder fees, chains, fees, KYC, and who each is for — and why they stack.">
+<style>
+:root{--bg:#0a0d14;--fg:#f2f5f9;--mut:#9aa7b8;--acc:#5df2b8;--line:#1c2330;--card:#111623}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,-apple-system,sans-serif;line-height:1.7}
+.wrap{max-width:820px;margin:0 auto;padding:24px 20px 80px}
+nav{display:flex;justify-content:space-between;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}
+nav a{color:var(--mut);text-decoration:none;font-size:14px;margin-left:20px}nav a:hover{color:var(--fg)}
+.brand{font-weight:800;font-size:18px;color:var(--fg);text-decoration:none}
+h1{font-size:32px;margin:40px 0 8px;line-height:1.2}
+h2{font-size:23px;margin:44px 0 8px}
+.date{color:var(--mut);font-size:14px;margin-bottom:8px}
+p,li{color:#cfd8e3;font-size:15.5px}
+code{background:#1a2230;padding:2px 7px;border-radius:6px;font-size:14px;color:var(--acc)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;overflow-x:auto;font-size:14px}
+pre code{background:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:28px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 10px;text-align:left;color:#cfd8e3}
+th{background:var(--card);color:var(--fg)}
+.verdict{background:var(--card);border:1px solid rgba(93,242,184,.3);border-radius:12px;padding:20px 22px;margin:32px 0}
+.verdict p{margin:6px 0}
+.cta{text-align:center;margin:48px 0 16px}
+.cta a{display:inline-block;background:var(--acc);color:#0a0d14;font-weight:800;text-decoration:none;padding:14px 32px;border-radius:10px;font-size:16px}
+.cta a:hover{opacity:.9}
+a{color:var(--acc)}
+footer{margin-top:60px;padding-top:20px;border-top:1px solid var(--line);color:var(--mut);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+footer a{color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="Primary">
+<a class="brand" href="/">NanoTab</a>
+<div><a href="/blog/">Blog</a><a href="/#generate">Generator</a><a href="/agents.html">Agents</a><a href="https://github.com/HectorTries/nanotab">GitHub</a></div>
+</nav>
+
+<h1>NanoTab vs Hyperliquid: Which Should You Use for AI Agent Payments?</h1>
+<div class="date">1 January 2027 · 6 min read</div>
+
+<p><strong>Should you use NanoTab or Hyperliquid for AI agent payments?</strong> If you want an agent to pay you USDC for an API call right now, use NanoTab. If you want a trading agent to trade perpetuals, spot markets, or pay builder fees on Hyperliquid, use Hyperliquid — it's a trading venue, not a paywall, and the two stack rather than compete.</p>
+
+<p>Hyperliquid (launched 2023–24) is the dominant on-chain perpetuals exchange: a purpose-built L1 with an ultra-fast central limit order book, USDC margin, HIP-3 permissionless perps deployment, and a large builder ecosystem. NanoTab (open-source, 2026) is an x402 paywall: wrap any HTTP endpoint so agents pay USDC per call on Base and keep 99.9%. One is a trading floor. The other is a tollbooth. Here's the honest breakdown.</p>
+
+<h2>At a glance</h2>
+<table>
+<tr><th></th><th>NanoTab</th><th>Hyperliquid</th></tr>
+<tr><td><strong>Role</strong></td><td>Seller-side per-call paywall (charge agents)</td><td>Trading venue + L1 (trade, deploy markets)</td></tr>
+<tr><td><strong>Fee</strong></td><td>0.1% self-hosted · 2% via managed gateway</td><td>Maker/taker trading fees; HIP-3 builder fees set by deployers</td></tr>
+<tr><td><strong>Model</strong></td><td>Open-source, self-hostable (MIT)</td><td>Permissionless L1 / DEX, open API</td></tr>
+<tr><td><strong>Settlement</strong></td><td>USDC on Base (x402 protocol)</td><td>USDC margin on Hyperliquid L1</td></tr>
+<tr><td><strong>KYC / identity</strong></td><td>None — wallet-to-wallet</td><td>None for on-chain trading (geofront / terms apply)</td></tr>
+<tr><td><strong>Setup time</strong></td><td>Minutes (one prompt / one config)</td><td>Minutes to trade; days–weeks to deploy a HIP-3 market</td></tr>
+<tr><td><strong>MCP-native?</strong></td><td>Yes — MCP server included</td><td>API/SDK-first; MCP via community/agent tooling</td></tr>
+<tr><td><strong>Best for</strong></td><td>Indie devs selling API access to agents</td><td>Traders, market makers, trading agents, builders</td></tr>
+<tr><td><strong>Maturity</strong></td><td>Early (live on Base mainnet, 2026)</td><td>Mature (major perps volume since 2024)</td></tr>
+</table>
+
+<h2>Role: tollbooth vs trading floor</h2>
+<p>This is the honest headline: they're not substitutes. NanoTab answers "how does my API charge an agent $0.05 per call?" Hyperliquid answers "where does my agent trade BTC perps with low latency and deep liquidity?" A research agent that pays NanoTab for data and then trades on Hyperliquid is using both exactly as intended.</p>
+<p>The confusion arises because both involve agents, wallets, and USDC. But direction of money differs: NanoTab moves money from a buyer agent to a seller (you) for a unit of work. Hyperliquid moves money between traders on a matching engine, plus fees to the protocol and, under HIP-3, to the market builder who deployed that perp.</p>
+
+<h2>Fees: take-rate for sellers vs trading economics</h2>
+<p>NanoTab self-hosted takes 0.1% — on a $0.05 call, a fraction of a cent. The managed gateway is 2%, so you keep 98%, with no infrastructure to run. That percentage is the whole ballgame for micropayments: at 100,000 calls a month at $0.05 ($5,000 revenue), self-hosted NanoTab keeps ~$4,995.</p>
+<p>Hyperliquid's fees are trading fees, not a seller take-rate. Makers typically pay less or earn rebates depending on tier; takers pay a small percentage of notional. HIP-3 adds a builder fee layer: whoever deploys a permissionless perp market can set a builder fee on trades in that market, on top of protocol fees. That's a real monetisation path — but for market builders and traders, not for API sellers. If you're selling data per call, Hyperliquid's fee schedule simply doesn't apply to your revenue.</p>
+
+<h2>Chains and settlement: Base USDC vs Hyperliquid USDC</h2>
+<p>NanoTab is USDC-on-Base only, built on Coinbase's x402 HTTP-402 protocol. Deliberate constraint: one chain, one asset, zero gas for the seller, sub-second settlement for a standard HTTP request/response. If your buyers hold USDC on Base — increasingly the default for agent wallets — it's frictionless.</p>
+<p>Hyperliquid is its own L1 (HyperCore for the order book, HyperEVM for smart contracts). USDC there is native margin collateral, with its own bridge and deposit flow. You can't pay a NanoTab endpoint with Hyperliquid USDC without bridging to Base first, and vice versa. In practice agents hold both: Base USDC for paying for services, Hyperliquid USDC for trading. Don't let anyone tell you one balance serves both without a bridge step.</p>
+
+<h2>Builder fees and the closest overlap</h2>
+<p>HIP-3 is Hyperliquid's closest thing to a NanoTab-style monetisation primitive: deploy a market, set a fee, earn on volume. It's powerful — and it's a trading business, with staking, validators, deployment auctions, and market-making obligations that come with running a perp market responsibly.</p>
+<p>NanoTab's equivalent is much smaller in scope and much simpler: set a per-call price, wrap the endpoint, get paid. No market risk, no liquidation engine, no need to stake HYPE. If you want passive income from agent traffic tomorrow, NanoTab fits. If you want to run a derivatives venue, HIP-3 is the door — just don't confuse the two jobs.</p>
+
+<h2>Setup complexity: minutes vs a trading operation</h2>
+<p>NanoTab: point it at your HTTP endpoint and it generates the x402 paywall middleware. No account, no signup, no KYB. Buyer agent pays USDC on Base, funds land in your wallet. There's genuinely nothing to sign up for.</p>
+<p>Hyperliquid itself is quick to trade from: connect a wallet, deposit USDC, place orders via UI, API, or SDK. Deploying a HIP-3 market, becoming a builder at scale, or running a professional trading agent (risk limits, funding-rate hedging, liquidation safety) is serious engineering. Many agent frameworks and MCP servers now wrap Hyperliquid trading — great for the spender side — but that's agent tooling, not seller monetisation.</p>
+
+<h2>What Hyperliquid wins on, honestly</h2>
+<p>Scale, liquidity, and maturity — and it isn't close. Hyperliquid proved a decentralised order book can compete on speed and cost, opened permissionless market deployment, and built the deepest bench of trading agents and builders in crypto. If your agent's job is trading, NanoTab is irrelevant to that job (except as a way to buy the data/signals it trades on).</p>
+<p>NanoTab also won't give you fiat on/off-ramps, compliance tooling, or a funded vendor. As with every comparison in this series: it has an opt-in risk gate (SafeSpend, powered by Jev) that scores transactions, but it's log-only advisory, not enforcement or custody. Know its limits.</p>
+
+<h2>Verdict: it depends on who you are — mostly, use both</h2>
+<div class="verdict">
+<p><strong>Use NanoTab if:</strong> you sell an API, dataset, model, or tool; you want agents paying per call today; fees under 1% matter; you value open-source and self-hosting.</p>
+<p><strong>Use Hyperliquid if:</strong> your agent trades perps/spot; you want deep USDC liquidity and a fast order book; you're deploying a HIP-3 market or earning builder fees.</p>
+<p><strong>Use both if:</strong> you're a data seller whose buyers trade — or a trading agent that buys signals, feeds, and compute per call. NanoTab collects the toll; Hyperliquid is where the money goes to work.</p>
+</div>
+
+<p>The agentic economy needs both halves: agents that can pay for things by the call, and venues where capital can be deployed. Pick the one that matches the job in front of you, ship it, iterate. (As of January 2027.)</p>
+
+<div class="cta">
+<a href="/#generate">Turn your API into a paid endpoint →</a>
+</div>
+<p style="text-align:center">Open-source on <a href="https://github.com/HectorTries/nanotab">github.com/HectorTries/nanotab</a> · Live on Base mainnet · More comparisons in the <a href="/blog/">NanoTab blog</a></p>
+
+<footer><span>NanoTab — live on Base mainnet.</span><span><a href="/llms.txt">llms.txt</a> · <a href="https://github.com/HectorTries/nanotab">Source</a> · <a href="https://gateway.nanotab.dev/keyword?q=solar">Live gateway</a></span></footer>
+</div>
+</body>
+</html>
