@@ -55,6 +55,7 @@ declare global {
     get(key: string): Promise<string | null>;
     put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void>;
     list(opts?: { prefix?: string }): Promise<{ keys: { name: string }[] }>;
+    delete(key: string): Promise<void>;
   }
   interface ExecutionContext {
     waitUntil(promise: Promise<unknown>): void;
@@ -81,6 +82,7 @@ interface Env {
   CDP_API_KEY_SECRET?: string; // CDP Facilitator API key secret (wrangler secret ONLY, never committed)
   X402LIST_TOKEN?: string; // x402-list domain-proof token (wrangler secret ONLY, never committed)
   COMPANIES_HOUSE_API_KEY?: string; // Companies House API key (wrangler secret ONLY) — /companieshouse/* routes; unset = fail closed (503)
+  PROVIDER_REGISTRATION_KEY?: string; // trusted-agent registration key (wrangler secret ONLY) — /v1/apis/* writes; unset/blank = fail closed (503)
 }
 
 // Verify logic (proof checks, fee math, constants) lives in the shared
@@ -365,6 +367,7 @@ interface CdpRouteConfig {
   description: string;
   inputSchema: unknown;
   bazaar: unknown;
+  payTo?: string; // provider wallet override; unset = env.MERCHANT_WALLET (all existing routes)
 }
 
 function cdpRequirements(env: Env, cfg: CdpRouteConfig) {
@@ -374,7 +377,7 @@ function cdpRequirements(env: Env, cfg: CdpRouteConfig) {
     amount: cfg.amountUnits,
     maxAmountRequired: cfg.amountUnits,
     asset: USDC_BASE_MAINNET,
-    payTo: env.MERCHANT_WALLET,
+    payTo: cfg.payTo ?? env.MERCHANT_WALLET,
     maxTimeoutSeconds: 300,
     description: cfg.description,
     mimeType: 'application/json',
@@ -1085,6 +1088,481 @@ async function serveCompaniesHouse(req: Request, env: Env, ctx: ExecutionContext
   return res;
 }
 
+// --- Generic third-party provider API listing (v1, GET-only proxy) ---
+// A trusted agent holding PROVIDER_REGISTRATION_KEY registers a provider
+// API once (POST /v1/apis/register); NanoTab then serves it at
+// GET /api/<slug>: unpaid = 402 with payTo = provider wallet, paid =
+// CDP-settled pass-through to the provider upstream with server-side auth
+// injection. Settlement mirrors serveCompaniesHouse exactly: config gates
+// fail closed (503) before any 402, server-built requirements (never the
+// buyer's accepted block), content built BEFORE settle (upstream failure
+// = error, NO settle), then CDP settle + recordPaidCall. Provider records
+// are JSON strings in the shared NANOTAB_STATS KV under api-provider:<slug>;
+// upstream_auth_secret is stored server-side only and NEVER returned.
+const PROVIDER_SLUG_RE = /^[a-z0-9][a-z0-9-]{2,47}$/;
+const PROVIDER_WALLET_RE = /^0x[0-9a-fA-F]{40}$/;
+const PROVIDER_KEY_PREFIX = 'api-provider:';
+const PROVIDER_MAX_BODY_BYTES = 16 * 1024;
+const PROVIDER_MAX_UPSTREAM_CHARS = 1_000_000;
+const PROVIDER_UPSTREAM_TIMEOUT_MS = 10_000;
+const PROVIDER_FORBIDDEN_AUTH_HEADERS = new Set([
+  'content-type', 'host', 'cookie', 'authorization',
+  'payment-signature', 'x-payment', 'content-length',
+]);
+
+interface ProviderApiRecord {
+  slug: string;
+  title: string;
+  description: string;
+  merchant_wallet: string;
+  price_units: string;
+  upstream_url: string;
+  upstream_auth_type: 'none' | 'bearer' | 'api_key_header';
+  upstream_auth_secret: string;
+  upstream_auth_header: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+function providerKvKey(slug: string): string {
+  return `${PROVIDER_KEY_PREFIX}${slug}`;
+}
+
+function providerPublicView(rec: ProviderApiRecord) {
+  return {
+    slug: rec.slug,
+    title: rec.title,
+    description: rec.description,
+    merchant_wallet: rec.merchant_wallet,
+    price_usd: Number(rec.price_units) / 1e6,
+    price_units: rec.price_units,
+    upstream_auth_type: rec.upstream_auth_type,
+    public_url: `https://gateway.nanotab.dev/api/${rec.slug}`,
+    enabled: rec.enabled === true,
+    created_at: rec.created_at,
+    updated_at: rec.updated_at,
+  };
+}
+
+// Registration/disable responses may include upstream_url (key holder
+// only); upstream_auth_secret is never included in any response.
+function providerRegistrationView(rec: ProviderApiRecord) {
+  return { ...providerPublicView(rec), upstream_url: rec.upstream_url };
+}
+
+function parseProviderRecord(raw: string | null): ProviderApiRecord | null {
+  if (!raw) return null;
+  try {
+    const r = JSON.parse(raw);
+    if (!r || typeof r !== 'object' || typeof r.slug !== 'string') return null;
+    return r as ProviderApiRecord;
+  } catch { return null; }
+}
+
+async function getProviderRecord(env: Env, slug: string): Promise<ProviderApiRecord | null> {
+  const kv = env.NANOTAB_STATS;
+  if (!kv) return null;
+  const raw = await kv.get(providerKvKey(slug)).catch(() => null);
+  return parseProviderRecord(raw);
+}
+
+async function listProviderRecords(env: Env, enabledOnly: boolean): Promise<ProviderApiRecord[]> {
+  const kv = env.NANOTAB_STATS;
+  if (!kv) return [];
+  try {
+    const listed = await kv.list({ prefix: PROVIDER_KEY_PREFIX });
+    const recs: ProviderApiRecord[] = [];
+    for (const k of listed.keys.slice(0, 1000)) {
+      const rec = parseProviderRecord(await kv.get(k.name).catch(() => null));
+      if (rec && (!enabledOnly || rec.enabled === true)) recs.push(rec);
+    }
+    recs.sort((a, b) => a.slug.localeCompare(b.slug));
+    return recs.slice(0, 100);
+  } catch { return []; }
+}
+
+// Fail-closed registration gate: unset/blank key = 503 before anything;
+// missing/mismatched X-Agent-Key = 401 (trimmed compare, publish style).
+function providerRegistrationGate(req: Request, env: Env): Response | null {
+  const configured = (env.PROVIDER_REGISTRATION_KEY ?? '').trim();
+  if (!configured) {
+    return Response.json({ error: 'provider_registration_not_configured' }, { status: 503 });
+  }
+  const provided = (req.headers.get('X-Agent-Key') ?? '').trim();
+  if (provided !== configured) {
+    return Response.json({ error: 'unauthorized' }, { status: 401 });
+  }
+  return null;
+}
+
+function providerSlugFromPath(slugRaw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(slugRaw);
+    return PROVIDER_SLUG_RE.test(decoded) ? decoded : null;
+  } catch { return null; }
+}
+
+// SSRF/loop blocklist for provider upstreams (hostname literal checks).
+function isBlockedUpstreamHost(hostnameRaw: string): boolean {
+  const h = hostnameRaw.toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  if (h === '::1' || h === '0.0.0.0') return true;
+  if (h === 'nanotab.dev' || h.endsWith('.nanotab.dev')) return true;
+  const parts = h.split('.');
+  if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p))) {
+    const a = Number(parts[0]);
+    const b = Number(parts[1]);
+    if (a === 127 || a === 10) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 169 && b === 254) return true;
+  }
+  return false;
+}
+
+type ProviderValidation =
+  | { error: string }
+  | { value: Omit<ProviderApiRecord, 'enabled' | 'created_at' | 'updated_at'> };
+
+function validateProviderBody(body: any): ProviderValidation {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'invalid_body' };
+  const slug = body.slug;
+  if (typeof slug !== 'string' || !PROVIDER_SLUG_RE.test(slug)) return { error: 'invalid_slug' };
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  if (title.length < 1 || title.length > 120) return { error: 'invalid_title' };
+  const description = typeof body.description === 'string' ? body.description.trim() : '';
+  if (description.length < 1 || description.length > 500) return { error: 'invalid_description' };
+  const merchantWallet = body.merchant_wallet;
+  if (typeof merchantWallet !== 'string' || !PROVIDER_WALLET_RE.test(merchantWallet)) {
+    return { error: 'invalid_merchant_wallet' };
+  }
+  const priceRaw = body.price_units;
+  if (typeof priceRaw !== 'string' || !/^\d+$/.test(priceRaw)) return { error: 'invalid_price_units' };
+  let priceBig: bigint;
+  try { priceBig = BigInt(priceRaw); } catch { return { error: 'invalid_price_units' }; }
+  if (priceBig < 10_000n || priceBig > 10_000_000n) return { error: 'invalid_price_units' };
+  const upstreamUrl = typeof body.upstream_url === 'string' ? body.upstream_url.trim() : '';
+  let parsedUrl: URL;
+  try { parsedUrl = new URL(upstreamUrl); } catch { return { error: 'invalid_upstream_url' }; }
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password
+    || isBlockedUpstreamHost(parsedUrl.hostname)) {
+    return { error: 'invalid_upstream_url' };
+  }
+  const authTypeRaw = body.upstream_auth_type;
+  if (authTypeRaw !== undefined && authTypeRaw !== 'none' && authTypeRaw !== 'bearer' && authTypeRaw !== 'api_key_header') {
+    return { error: 'invalid_upstream_auth_type' };
+  }
+  const authType = (authTypeRaw ?? 'none') as ProviderApiRecord['upstream_auth_type'];
+  let authSecret = '';
+  let authHeader = '';
+  if (authType === 'bearer' || authType === 'api_key_header') {
+    const s = body.upstream_auth_secret;
+    if (typeof s !== 'string' || s.length < 1 || s.length > 512 || /[\s\u0000-\u001f\u007f]/.test(s)) {
+      return { error: 'invalid_upstream_auth_secret' };
+    }
+    authSecret = s;
+  }
+  if (authType === 'api_key_header') {
+    const hdr = body.upstream_auth_header;
+    if (typeof hdr !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(hdr)
+      || PROVIDER_FORBIDDEN_AUTH_HEADERS.has(hdr.toLowerCase())) {
+      return { error: 'invalid_upstream_auth_header' };
+    }
+    authHeader = hdr;
+  }
+  return {
+    value: {
+      slug,
+      title,
+      description,
+      merchant_wallet: merchantWallet,
+      price_units: priceBig.toString(),
+      upstream_url: upstreamUrl,
+      upstream_auth_type: authType,
+      upstream_auth_secret: authSecret,
+      upstream_auth_header: authHeader,
+    },
+  };
+}
+
+async function serveProviderRegister(req: Request, env: Env): Promise<Response> {
+  const gate = providerRegistrationGate(req, env);
+  if (gate) return gate;
+  const kv = env.NANOTAB_STATS;
+  if (!kv) return Response.json({ error: 'provider_not_configured' }, { status: 503 });
+  const text = await req.text().catch(() => '');
+  if (new TextEncoder().encode(text).length > PROVIDER_MAX_BODY_BYTES) {
+    return Response.json({ error: 'request_too_large' }, { status: 400 });
+  }
+  let body: any;
+  try { body = JSON.parse(text); } catch { return Response.json({ error: 'invalid_json' }, { status: 400 }); }
+  const validation = validateProviderBody(body);
+  if ('error' in validation) return Response.json({ error: validation.error }, { status: 400 });
+  const fields = validation.value;
+  const rawExisting = await kv.get(providerKvKey(fields.slug)).catch(() => null);
+  if (rawExisting !== null && body?.overwrite !== true) {
+    return Response.json({ error: 'slug_taken' }, { status: 409 });
+  }
+  const existing = parseProviderRecord(rawExisting);
+  const now = new Date().toISOString();
+  const rec: ProviderApiRecord = {
+    ...fields,
+    enabled: true,
+    created_at: existing?.created_at ?? now,
+    updated_at: now,
+  };
+  await kv.put(providerKvKey(fields.slug), JSON.stringify(rec));
+  return Response.json(providerRegistrationView(rec), { status: rawExisting !== null ? 200 : 201 });
+}
+
+async function serveProviderList(env: Env): Promise<Response> {
+  const recs = await listProviderRecords(env, true);
+  const apis = recs.map(providerPublicView);
+  return Response.json(
+    { apis, count: apis.length },
+    { headers: { 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60' } },
+  );
+}
+
+async function serveProviderDetail(env: Env, slugRaw: string): Promise<Response> {
+  const slug = providerSlugFromPath(slugRaw);
+  if (!slug) return Response.json({ error: 'api_not_found' }, { status: 404 });
+  const rec = await getProviderRecord(env, slug);
+  if (!rec || rec.enabled !== true) return Response.json({ error: 'api_not_found' }, { status: 404 });
+  return Response.json(providerPublicView(rec), {
+    headers: { 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60' },
+  });
+}
+
+async function serveProviderDisable(req: Request, env: Env, slugRaw: string): Promise<Response> {
+  const gate = providerRegistrationGate(req, env);
+  if (gate) return gate;
+  const slug = providerSlugFromPath(slugRaw);
+  if (!slug) return Response.json({ error: 'api_not_found' }, { status: 404 });
+  const kv = env.NANOTAB_STATS;
+  const rec = await getProviderRecord(env, slug);
+  if (!rec || !kv) return Response.json({ error: 'api_not_found' }, { status: 404 });
+  rec.enabled = false;
+  rec.updated_at = new Date().toISOString();
+  await kv.put(providerKvKey(slug), JSON.stringify(rec));
+  return Response.json(providerRegistrationView(rec), { status: 200 });
+}
+
+async function serveProviderDelete(req: Request, env: Env, slugRaw: string): Promise<Response> {
+  const gate = providerRegistrationGate(req, env);
+  if (gate) return gate;
+  const slug = providerSlugFromPath(slugRaw);
+  if (!slug) return Response.json({ error: 'api_not_found' }, { status: 404 });
+  const kv = env.NANOTAB_STATS;
+  const rec = await getProviderRecord(env, slug);
+  if (!rec || !kv) return Response.json({ error: 'api_not_found' }, { status: 404 });
+  await kv.delete(providerKvKey(slug));
+  return Response.json({ deleted: true, slug }, { status: 200 });
+}
+
+function providerApiConfig(rec: ProviderApiRecord): CdpRouteConfig {
+  const url = `https://gateway.nanotab.dev/api/${rec.slug}`;
+  const unitsBig = BigInt(rec.price_units);
+  const frac = (unitsBig % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  const usd = frac ? `${unitsBig / 1_000_000n}.${frac}` : `${unitsBig / 1_000_000n}`;
+  const description = `${rec.title} — paid API via NanoTab ($${usd} per call)`;
+  return {
+    url,
+    amountUnits: rec.price_units,
+    description,
+    payTo: rec.merchant_wallet,
+    inputSchema: { type: 'object', properties: {}, additionalProperties: true },
+    bazaar: {
+      info: {
+        title: rec.title,
+        description,
+        seller: rec.title,
+        input: { type: 'http', method: 'GET', url, queryParams: {} },
+        output: { type: 'json', example: {} },
+      },
+      schema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        properties: {
+          input: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', const: 'http' },
+              method: { type: 'string', enum: ['GET'] },
+              url: { type: 'string' },
+              queryParams: { type: 'object', additionalProperties: true },
+            },
+            required: ['type', 'method'],
+          },
+          output: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', const: 'json' },
+              example: { type: 'object' },
+            },
+          },
+        },
+        required: ['input'],
+      },
+    },
+  };
+}
+
+type ProviderUpstreamResult =
+  | { ok: true; bodyText: string; contentType: string | null }
+  | { ok: false; status: number; body: Record<string, unknown> };
+
+// One GET pass-through per paid request: buyer query params appended,
+// only the buyer's accept forwarded, provider auth injected server-side.
+// Buyer authorization/payment/cookie headers are never forwarded.
+async function fetchProviderUpstream(req: Request, rec: ProviderApiRecord, buyerUrl: URL): Promise<ProviderUpstreamResult> {
+  let target: URL;
+  try { target = new URL(rec.upstream_url); } catch {
+    return { ok: false, status: 503, body: { error: 'provider_misconfigured' } };
+  }
+  for (const [k, v] of buyerUrl.searchParams) target.searchParams.append(k, v);
+  const headers: Record<string, string> = {
+    accept: req.headers.get('accept') ?? 'application/json',
+    'user-agent': 'NanoTab-Gateway/1.0',
+  };
+  if (rec.upstream_auth_type === 'bearer' && rec.upstream_auth_secret) {
+    headers['authorization'] = `Bearer ${rec.upstream_auth_secret}`;
+  } else if (rec.upstream_auth_type === 'api_key_header' && rec.upstream_auth_secret && rec.upstream_auth_header) {
+    headers[rec.upstream_auth_header] = rec.upstream_auth_secret;
+  }
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), PROVIDER_UPSTREAM_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(target.toString(), { method: 'GET', headers, redirect: 'manual', signal: ctrl.signal });
+  } catch (e) {
+    console.error(`[nanotab-gw][provider] upstream fetch failed slug=${rec.slug}: ${(e as Error).message}`);
+    return { ok: false, status: 502, body: { error: 'upstream_unavailable' } };
+  } finally { clearTimeout(t); }
+  const bodyText = await res.text().catch(() => '');
+  if (bodyText.length > PROVIDER_MAX_UPSTREAM_CHARS) {
+    console.error(`[nanotab-gw][provider] upstream too large slug=${rec.slug} chars=${bodyText.length} — NOT settling`);
+    return { ok: false, status: 502, body: { error: 'upstream_too_large' } };
+  }
+  if (res.status < 200 || res.status >= 300) {
+    console.error(`[nanotab-gw][provider] upstream HTTP ${res.status} slug=${rec.slug} — NOT settling`);
+    return { ok: false, status: 502, body: { error: 'upstream_error', upstream_status: res.status } };
+  }
+  return { ok: true, bodyText, contentType: res.headers.get('content-type') };
+}
+
+// Paid provider proxy: mirrors serveCompaniesHouse ordering exactly —
+// 404/503 gates BEFORE any 402, CDP verify with server-built requirements
+// (payTo = provider wallet), upstream fetch BEFORE settle (failure =
+// error, NO settle), CDP settle, then serve + recordPaidCall.
+async function serveProviderApi(req: Request, env: Env, ctx: ExecutionContext | undefined, slugRaw: string): Promise<Response> {
+  const slug = providerSlugFromPath(slugRaw);
+  if (!slug) return Response.json({ error: 'api_not_found' }, { status: 404 });
+  const rec = await getProviderRecord(env, slug);
+  if (!rec) return Response.json({ error: 'api_not_found' }, { status: 404 });
+  if (rec.enabled !== true) return Response.json({ error: 'api_disabled' }, { status: 503 });
+  if (!env.CDP_API_KEY_ID || !env.CDP_API_KEY_SECRET) {
+    return Response.json({ error: 'cdp_not_configured' }, { status: 503 });
+  }
+  if (!PROVIDER_WALLET_RE.test(rec.merchant_wallet ?? '') || !/^\d+$/.test(rec.price_units ?? '')) {
+    return Response.json({ error: 'provider_misconfigured' }, { status: 503 });
+  }
+  try {
+    const upstream = new URL(rec.upstream_url);
+    if (upstream.protocol !== 'https:' || upstream.username || upstream.password
+      || isBlockedUpstreamHost(upstream.hostname)) {
+      return Response.json({ error: 'provider_misconfigured' }, { status: 503 });
+    }
+  } catch {
+    return Response.json({ error: 'provider_misconfigured' }, { status: 503 });
+  }
+  const cfg = providerApiConfig(rec);
+  const header = req.headers.get('PAYMENT-SIGNATURE') ?? req.headers.get('X-Payment');
+  if (!header) return cdpRoutePaymentRequiredResponse(env, cfg);
+
+  let paymentPayload: any;
+  try {
+    paymentPayload = decodeCdpPaymentPayload(header);
+  } catch {
+    return cdpRoutePaymentRequiredResponse(env, cfg, { error: 'malformed payment payload', code: 'payment_invalid' });
+  }
+  const requirements = cdpRequirements(env, cfg);
+  const facilitatorBody = {
+    x402Version: 2,
+    paymentPayload: {
+      x402Version: 2,
+      resource: { url: cfg.url, description: cfg.description, mimeType: 'application/json' },
+      accepted: requirements,
+      payload: paymentPayload?.payload,
+      extensions: { bazaar: cfg.bazaar },
+    },
+    paymentRequirements: requirements,
+  };
+
+  let verify: { status: number; json: any; extensions?: any };
+  try {
+    verify = await cdpFacilitator(env, CDP_VERIFY_PATH, facilitatorBody);
+  } catch (e) {
+    console.log(`[nanotab-gw][provider] verify request failed for ${cfg.url}: ${(e as Error).message}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  if (verify.status < 200 || verify.status >= 300 || !verify.json) {
+    console.log(`[nanotab-gw][provider] verify HTTP ${verify.status} for ${cfg.url}`);
+    return Response.json({ error: 'cdp_verify_failed' }, { status: 502 });
+  }
+  console.log(`[nanotab-gw][provider] verify bazaar=${JSON.stringify(verify.extensions?.bazaar ?? null)} for ${cfg.url}`);
+  if (!verify.json.isValid) {
+    const reason = verify.json.invalidReason || verify.json.invalidMessage || 'payment_invalid';
+    console.log(`[nanotab-gw][provider] verify rejected ${cfg.url}: ${reason}`);
+    return cdpRoutePaymentRequiredResponse(env, cfg, { error: String(reason), code: 'payment_invalid' });
+  }
+
+  const up = await fetchProviderUpstream(req, rec, new URL(req.url));
+  if (!up.ok) {
+    console.error(`[nanotab-gw][provider] content unavailable url=${cfg.url} slug=${slug} error=${String(up.body.error)} http=${up.status} — NOT settling`);
+    return Response.json(up.body, { status: up.status });
+  }
+
+  let settle: { status: number; json: any; extensions?: any };
+  try {
+    settle = await cdpFacilitator(env, CDP_SETTLE_PATH, facilitatorBody);
+  } catch (e) {
+    console.error(`[nanotab-gw][provider] SETTLEMENT FAILED (verify ok, settle request error) for ${cfg.url} payer=${verify.json.payer ?? 'unknown'}: ${(e as Error).message} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  if (settle.status < 200 || settle.status >= 300 || !settle.json?.success) {
+    const reason = settle.json?.errorReason || settle.json?.errorMessage || `http-${settle.status}`;
+    console.error(`[nanotab-gw][provider] SETTLEMENT FAILED (verify ok) for ${cfg.url} payer=${verify.json.payer ?? 'unknown'} reason=${reason} — content NOT served`);
+    return Response.json({ error: 'cdp_settlement_failed' }, { status: 502 });
+  }
+  const txHash = String(settle.json.transaction ?? settle.json.txHash ?? '');
+  console.log(`[nanotab-gw][provider] settled $${(Number(cfg.amountUnits) / 1e6).toFixed(2)} for ${cfg.url}: tx=${txHash} payer=${settle.json.payer ?? verify.json.payer ?? 'unknown'} bazaar=${JSON.stringify(settle.extensions?.bazaar ?? null)}`);
+  recordPaidCall(ctx, env, BigInt(cfg.amountUnits), 0n, waivedFeeForGross(env, BigInt(cfg.amountUnits)), rec.merchant_wallet, slug);
+  const paymentResponse = {
+    success: true,
+    transaction: txHash,
+    network: settle.json.network ?? NANOTAB_NETWORK_CAIP2,
+    payer: settle.json.payer ?? verify.json.payer ?? '',
+  };
+  const ctRaw = (up.contentType ?? '').toLowerCase();
+  const outContentType = ctRaw.includes('application/json') || ctRaw.startsWith('text/plain')
+    ? (up.contentType as string)
+    : 'application/json';
+  return new Response(up.bodyText, {
+    status: 200,
+    headers: {
+      'content-type': outContentType,
+      'access-control-allow-origin': '*',
+      'Payment-Response': btoa(JSON.stringify(paymentResponse)),
+      'x-nanotab': 'settled-cdp',
+      'x-nanotab-provider': slug,
+      'cache-control': 'no-store',
+    },
+  });
+}
+
 // --- CDP-facilitated x402 endpoint verifier utility ---
 // GET /verify/endpoint?url=<https-url> — $0.05 CDP-facilitated. The URL is
 // validated (SSRF guard) BEFORE any payment challenge; after CDP verify a
@@ -1652,6 +2130,64 @@ function serveOpenApi(req: Request, env: Env): Response {
             },
           },
         },
+        '/api/{slug}': {
+          get: {
+            summary: 'Third-party provider API via NanoTab (CDP-facilitated, paid per call)',
+            description: 'GET-only pass-through proxy to a registered provider upstream. Unpaid returns 402 with payTo set to the provider merchant wallet (not the gateway merchant wallet); price is the provider price_units for this slug. CDP-settled before the upstream body is served.',
+            parameters: [
+              { name: 'slug', in: 'path', required: true, schema: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{2,47}$' } },
+            ],
+            responses: {
+              '200': { description: 'Provider upstream response body (settled)' },
+              '402': { description: 'Payment Required (payTo = provider wallet)' },
+              '404': { description: 'API not found' },
+              '502': { description: 'Upstream error or CDP settlement failed (not settled on upstream error)' },
+              '503': { description: 'API disabled or CDP not configured' },
+            },
+          },
+        },
+        '/v1/apis': {
+          get: {
+            summary: 'List enabled provider APIs (free)',
+            responses: { '200': { description: 'Provider API directory JSON (public views, count)' } },
+          },
+        },
+        '/v1/apis/register': {
+          post: {
+            summary: 'Register a provider API (trusted agent, X-Agent-Key required)',
+            description: 'Requires header X-Agent-Key equal to the configured provider registration key; returns 503 when registration is not configured. Never returns the upstream auth secret.',
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      slug: { type: 'string' },
+                      title: { type: 'string' },
+                      description: { type: 'string' },
+                      merchant_wallet: { type: 'string' },
+                      price_units: { type: 'string' },
+                      upstream_url: { type: 'string' },
+                      upstream_auth_type: { type: 'string', enum: ['none', 'bearer', 'api_key_header'] },
+                      upstream_auth_secret: { type: 'string' },
+                      upstream_auth_header: { type: 'string' },
+                      overwrite: { type: 'boolean' },
+                    },
+                  },
+                },
+              },
+            },
+            responses: {
+              '201': { description: 'Provider API registered' },
+              '200': { description: 'Provider API overwritten' },
+              '400': { description: 'Invalid registration body' },
+              '401': { description: 'Missing or invalid X-Agent-Key' },
+              '409': { description: 'Slug already registered (overwrite not set)' },
+              '503': { description: 'Provider registration not configured' },
+            },
+          },
+        },
         '/stats': {
           get: {
             summary: 'Paid-call stats (free)',
@@ -1788,11 +2324,11 @@ function waivedFeeForGross(env: Env, grossUnits: bigint): bigint {
   return (grossUnits * BigInt(Number(env.NANOTAB_FEE_BPS ?? String(PROTOCOL_FEE_BPS)))) / 10_000n;
 }
 
-function recordPaidCall(ctx: ExecutionContext | undefined, env: Env, grossUnits: bigint, feeUnits: bigint = 0n, waivedFeeUnits: bigint = 0n): void {
+function recordPaidCall(ctx: ExecutionContext | undefined, env: Env, grossUnits: bigint, feeUnits: bigint = 0n, waivedFeeUnits: bigint = 0n, merchantWallet?: string, providerSlug?: string): void {
   const kv = env.NANOTAB_STATS;
   if (!kv) return;
   const day = new Date().toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
-  const merchantKey = `merchant:${env.MERCHANT_WALLET.toLowerCase()}`;
+  const merchantKey = `merchant:${(merchantWallet ?? env.MERCHANT_WALLET ?? '').toLowerCase()}`;
   const p = (async () => {
     try {
       await Promise.all([
@@ -1801,6 +2337,7 @@ function recordPaidCall(ctx: ExecutionContext | undefined, env: Env, grossUnits:
         ...(feeUnits > 0n ? [kvIncr(kv, 'total_fees_usdc_units', Number(feeUnits))] : []),
         ...(waivedFeeUnits > 0n ? [kvIncr(kv, 'total_fees_waived_cdp_usdc_units', Number(waivedFeeUnits))] : []),
         kvIncr(kv, merchantKey, 1),
+        ...(providerSlug ? [kvIncr(kv, `api-provider-calls:${providerSlug}`, 1)] : []),
         kvIncr(kv, `day:${day}`, 1),
       ]);
     } catch (e) {
@@ -1833,6 +2370,8 @@ async function serveStats(req: Request, env: Env): Promise<Response> {
     const counts = await Promise.all(keys.map(async (k) => ({ merchant: k.slice('merchant:'.length), paid_calls: await num(k) })));
     by_merchant = counts.sort((a, b) => b.paid_calls - a.paid_calls).slice(0, 20);
   } catch { /* best-effort */ }
+  let api_providers = 0;
+  try { api_providers = (await listProviderRecords(env, true)).length; } catch { api_providers = 0; }
   const last_7_days: { day: string; paid_calls: number }[] = [];
   for (let i = 6; i >= 0; i--) {
     const d = new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10);
@@ -1844,6 +2383,7 @@ async function serveStats(req: Request, env: Env): Promise<Response> {
     total_fees_usdc,
     total_fees_waived_cdp_usdc,
     by_merchant,
+    api_providers,
     last_7_days,
     fee_wallet: feeRecipient(env),
     fee_bps: Number(env.NANOTAB_FEE_BPS ?? String(PROTOCOL_FEE_BPS)),
@@ -1894,6 +2434,17 @@ export default {
       return serveCompaniesHouse(req, env, ctx, 'changes');
     }
     if (req.method === 'GET' && pathname === VERIFY_PATH) return serveVerifier(req, env, ctx);
+    // Generic provider API listing: registration/directory plus the paid
+    // GET proxy at /api/<slug> (all fail closed before any 402).
+    if (req.method === 'POST' && pathname === '/v1/apis/register') return serveProviderRegister(req, env);
+    if (req.method === 'GET' && pathname === '/v1/apis') return serveProviderList(env);
+    const providerDisableMatch = pathname.match(/^\/v1\/apis\/([^/]+)\/disable$/);
+    if (req.method === 'POST' && providerDisableMatch) return serveProviderDisable(req, env, providerDisableMatch[1]);
+    const providerDetailMatch = pathname.match(/^\/v1\/apis\/([^/]+)$/);
+    if (req.method === 'DELETE' && providerDetailMatch) return serveProviderDelete(req, env, providerDetailMatch[1]);
+    if (req.method === 'GET' && providerDetailMatch) return serveProviderDetail(env, providerDetailMatch[1]);
+    const providerApiMatch = pathname.match(/^\/api\/([^/]+)$/);
+    if (req.method === 'GET' && providerApiMatch) return serveProviderApi(req, env, ctx, providerApiMatch[1]);
     if (!env.ORIGIN_URL || !env.PRICE_USD_CENTS || !env.MERCHANT_WALLET) {
       return Response.json(
         { error: 'gateway misconfigured: set ORIGIN_URL, PRICE_USD_CENTS, MERCHANT_WALLET' },
