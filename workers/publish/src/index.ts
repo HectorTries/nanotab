@@ -2254,6 +2254,8 @@ Every paywalled post shows a few sentences free — a real abstract taken from t
 
 Paid Companies House endpoints for AI agents, no Companies House API key needed for buyers: company snapshot at https://gateway.nanotab.dev/companieshouse/snapshot?company_number=00006400 ($0.05 USDC on Base) and filing history at https://gateway.nanotab.dev/companieshouse/changes?company_number=00006400&since=2026-01-01 ($0.02 USDC on Base, flat per check including empty-delta checks), both via x402 and returning 402 until paid. Landing page: https://nanotab.dev/companies-house-api.html
 
+NanoTab also offers a USDC to BTC swap API for AI agents — no account, no custody: POST https://gateway.nanotab.dev/tools/usdc-to-btc/quote and POST https://gateway.nanotab.dev/tools/btc-to-usdc/quote each cost a flat $0.01 USDC on Base per quote via x402 (CDP-facilitated) and return a fixed-rate SideShift shift with a deposit address, exact amount to send, settle amount, and a ~15-minute expiry, while the principal moves wallet-to-SideShift-to-destination without ever touching NanoTab. After a quote, a USDC-to-BTC deposit can be sent gaslessly for free — sign a USDC transferWithAuthorization and POST it to https://gateway.nanotab.dev/tools/swap/deposit, so the buyer needs no ETH — and any shift can be tracked free at https://gateway.nanotab.dev/tools/swap/status/{shift_id}. Landing page: https://nanotab.dev/usdc-btc-swap.html — v1 is on-chain BTC only (Lightning is not supported) with limits of $5-$100 USDC or 0.00008-0.002 BTC per swap.
+
 Third-party provider APIs can be listed by a trusted agent via POST https://gateway.nanotab.dev/v1/apis/register (X-Agent-Key required); listed APIs are served at https://gateway.nanotab.dev/api/{slug} and the directory is at GET https://gateway.nanotab.dev/v1/apis on the gateway.
 
 Zero-custody USDC↔BTC swap quotes for agents ($0.01 per quote, CDP-facilitated): POST https://gateway.nanotab.dev/tools/usdc-to-btc/quote ({amount_usdc, btc_address, refund_address?}) and POST https://gateway.nanotab.dev/tools/btc-to-usdc/quote ({amount_btc, settle_address, refund_btc_address?}). Each paid call returns a SideShift fixed shift — a deposit address, the exact amount to send, the settle amount, and a ~15-minute expiry. NanoTab never holds the swap principal: you send the exact deposit amount directly from your own wallet to the SideShift deposit address and SideShift settles directly to your destination; NanoTab only receives the flat $0.01 quote fee via CDP.
@@ -2303,6 +2305,7 @@ async function handleSitemap(req: Request, env: Env): Promise<Response> {
     url(`${origin}/privacy`),
     url(`${origin}/refunds`),
     url(`${origin}/companies-house-api.html`, '2027-01-01'),
+    url(`${origin}/usdc-btc-swap.html`, '2027-01-01'),
     ...listings.map((l) => url(`${origin}/p/${l.slug}`, l.created_at)),
   ];
   const body = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${lines.join('\n')}\n</urlset>\n`;
